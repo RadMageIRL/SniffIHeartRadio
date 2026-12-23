@@ -1,0 +1,50 @@
+# Builds the website and the browser edition from source and deploys them to GitHub Pages.
+# It runs only when started by hand, so a push never publishes anything. Publish the
+# release first: the download links point to its files.
+name: Deploy website
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: false
+env:
+  EMSDK_VERSION: 7.0.5
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libcurl4-openssl-dev pkg-config
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 --branch "$EMSDK_VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+      - name: Build and test the program
+        run: sh scripts/build_linux.sh "$RUNNER_TEMP/native"
+      - name: Build the website
+        run: |
+          . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          python3 scripts/build_site.py
+          node tests/browser_parity.mjs build/wasm "$RUNNER_TEMP/native/SniffIHeartRadio"
+          (cd build/site && sha256sum app/sniff.wasm app/sniff.js)
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: build/site
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

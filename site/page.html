@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<link rel="canonical" href="{{url}}">
+<link rel="icon" href="{{up}}icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="{{up}}style.css">
+<link rel="stylesheet" href="{{up}}site.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="{{up}}./"><img src="{{up}}icon.svg" alt="" width="28" height="28"><b>SniffIHeartRadio</b></a>
+  <span class="quiet">{{version}}</span>
+  <nav class="site" aria-label="Site"><a href="{{up}}app/">Browser edition</a><a href="{{up}}guide/">Guide</a><a href="{{up}}./#download">Download</a><a href="{{repo}}">Source</a></nav>
+</header>
+{{body}}
+<footer class="foot">
+  <p>Version {{version}}. <a href="{{repo}}/blob/main/CHANGELOG.md">Changes</a>, <a href="{{repo}}/releases">releases</a>, <a href="{{repo}}/issues">problems</a>, <a href="{{repo}}/blob/main/LICENSE">MIT license</a>, <a href="{{up}}app/licenses.txt">third-party licenses</a>.</p>
+  <p>Not affiliated with or endorsed by iHeartMedia. The iHeart addresses it reads are undocumented and can change at any time.</p>
+</footer>
+</body>
+</html>

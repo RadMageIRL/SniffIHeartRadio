@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SniffIHeartRadio</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <img src="icon.svg" alt="" width="28" height="28">
+  <h1>SniffIHeartRadio</h1>
+  <span id="version" class="quiet"></span>
+  <span id="mode" class="tag" hidden></span>
+  <button type="button" id="open-cache" class="link">Station cache</button>
+</header>
+<div class="layout">
+  <main>
+    <form id="run" autocomplete="off">
+      <div class="address">
+        <label for="target">Station or stream address</label>
+        <div class="address-row">
+          <input id="target" name="target" spellcheck="false" maxlength="4096" placeholder="4366, zc4366, or https://...">
+          <button type="submit" id="go" class="primary">Run</button>
+        </div>
+      </div>
+      <fieldset class="kinds"><legend>Diagnostic</legend><div id="kinds"></div></fieldset>
+      <p id="kind-help" class="quiet"></p>
+      <div id="options" class="options"></div>
+      <p id="form-error" class="error" role="alert" hidden></p>
+    </form>
+    <section id="status" class="status" aria-live="polite" hidden></section>
+    <section id="result" tabindex="-1"></section>
+  </main>
+  <aside>
+    <section aria-labelledby="saved-h">
+      <h2 id="saved-h">Saved stations</h2>
+      <ul id="saved" class="list"></ul>
+      <form id="save-form" class="save" autocomplete="off">
+        <label for="save-name">Save the current address as</label>
+        <div class="address-row"><input id="save-name" maxlength="120" placeholder="Name"><button type="submit">Save</button></div>
+        <p id="save-error" class="error" role="alert" hidden></p>
+      </form>
+    </section>
+    <section aria-labelledby="history-h">
+      <div class="heading-row"><h2 id="history-h">History</h2><button type="button" id="clear" class="link" hidden>Clear all</button></div>
+      <ul id="active" class="list" aria-label="Running diagnostics" hidden></ul>
+      <ul id="history" class="list"></ul>
+    </section>
+  </aside>
+</div>
+<dialog id="cache" aria-labelledby="cache-h">
+  <div class="heading-row"><h2 id="cache-h">Station cache shared with RE-MOCT</h2><button type="button" id="close-cache">Close</button></div>
+  <div id="cache-body"></div>
+</dialog>
+<div id="tip" class="tip" role="status" hidden></div>
+<noscript>This page needs JavaScript. The command line offers the same diagnostics.</noscript>
+<script src="app.js"></script>
+</body>
+</html>

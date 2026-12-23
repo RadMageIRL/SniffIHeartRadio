@@ -1,0 +1,5 @@
+#pragma once
+namespace sniff {
+inline constexpr const char* kProductName = "SniffIHeartRadio";
+inline constexpr const char* kVersion = "@SNIFF_VERSION@";
+}

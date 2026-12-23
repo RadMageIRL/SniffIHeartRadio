@@ -1,0 +1,9 @@
+# Files that must keep Unix line ends on every system: scripts, patches, recorded
+# responses, recorded output, and files that are compiled into the program.
+*.sh text eol=lf
+*.patch text eol=lf
+/cmake/** text eol=lf
+/tests/fixtures/** text eol=lf
+/tests/legacy/golden/** text eol=lf
+/web/** text eol=lf
+/site/** text eol=lf

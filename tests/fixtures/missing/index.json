@@ -1,0 +1,121 @@
+{
+ "description": "Station id does not exist.",
+ "now": 1798037400,
+ "routes": [
+  {
+   "url": "https://api.iheart.com/api/v2/content/liveStations/4366",
+   "status": 404,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "json": {
+    "error": {
+     "description": "Not found",
+     "code": 5,
+     "debugInfo": null,
+     "httpCode": 404
+    },
+    "duration": 5,
+    "total": 0
+   }
+  },
+  {
+   "url": "https://api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta",
+   "status": 404,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "json": {
+    "code": 404,
+    "reason": [
+     "No meta data for 4366"
+    ],
+    "fields": []
+   }
+  },
+  {
+   "url": "https://api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta?defaultMetadata=true",
+   "status": 404,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "json": {
+    "code": 404,
+    "reason": [
+     "No meta data for 4366"
+    ],
+    "fields": []
+   }
+  },
+  {
+   "url": "https://us.api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta",
+   "status": 404,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "json": {
+    "code": 404,
+    "reason": [
+     "No meta data for 4366"
+    ],
+    "fields": []
+   }
+  },
+  {
+   "url": "https://us.api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta?defaultMetadata=true",
+   "status": 404,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "json": {
+    "code": 404,
+    "reason": [
+     "No meta data for 4366"
+    ],
+    "fields": []
+   }
+  },
+  {
+   "url": "https://api.iheart.com/api/v3/live-meta/stream/4366/trackHistory",
+   "status": 404,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "json": {
+    "code": 404,
+    "reason": [
+     "No meta data for 4366"
+    ],
+    "fields": []
+   }
+  },
+  {
+   "url": "https://api.iheart.com/api/v3/live-meta/stream/4366/track-history",
+   "status": 404,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "json": {
+    "code": 404,
+    "reason": [
+     "HTTP 404 Not Found"
+    ],
+    "fields": []
+   }
+  },
+  {
+   "url": "https://stream.revma.ihrhls.com/zc4366/hls.m3u8",
+   "status": 404,
+   "headers": {
+    "Content-Type": "text/plain"
+   },
+   "body": "not found"
+  },
+  {
+   "url": "https://stream.revma.ihrhls.com/zc4366/hls.m3u8?streamid=",
+   "prefix": true,
+   "status": 404,
+   "body": "not found"
+  }
+ ]
+}

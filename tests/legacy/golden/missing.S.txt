@@ -1,0 +1,94 @@
+==================================================================
+SniffIHeartRadio  run=2026-12-23T14:50:00
+input url: https://stream.revma.ihrhls.com/zc4366/hls.m3u8
+extracted token: zc4366   candidate station_id (numeric part): 4366
+NOTE: whether the zc number equals iHeart's station id is exactly what
+      this probe is here to confirm -- watch the [1] liveStations result.
+------------------------------------------------------------------
+[1] liveStations (validates id + station name)
+    GET https://api.iheart.com/api/v2/content/liveStations/4366
+    HTTP 404   final_url=https://api.iheart.com/api/v2/content/liveStations/4366
+    body bytes: 101
+    raw: {"duration":5,"error":{"code":5,"debugInfo":null,"description":"Not found","httpCode":404},"total":0}
+    pretty:
+{
+  "duration": 5,
+  "error": {
+    "code": 5,
+    "debugInfo": null,
+    "description": "Not found",
+    "httpCode": 404
+  },
+  "total": 0
+}
+    >> spotted station name-ish: "Not found"
+------------------------------------------------------------------
+[2] currentTrackMeta (the now-playing)
+    GET https://api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta
+    HTTP 404   final_url=https://api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta
+    body bytes: 59
+    raw: {"code":404,"fields":[],"reason":["No meta data for 4366"]}
+    pretty:
+{
+  "code": 404,
+  "fields": [],
+  "reason": [
+    "No meta data for 4366"
+  ]
+}
+    >> no artist/title fields spotted
+------------------------------------------------------------------
+[3] trackHistory (recent songs)
+    GET https://api.iheart.com/api/v3/live-meta/stream/4366/trackHistory
+    HTTP 404   final_url=https://api.iheart.com/api/v3/live-meta/stream/4366/trackHistory
+    body bytes: 59
+    raw: {"code":404,"fields":[],"reason":["No meta data for 4366"]}
+    pretty:
+{
+  "code": 404,
+  "fields": [],
+  "reason": [
+    "No meta data for 4366"
+  ]
+}
+    >> no artist/title fields spotted
+------------------------------------------------------------------
+[4] currentTrackMeta on us.api host
+    GET https://us.api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta
+    HTTP 404   final_url=https://us.api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta
+    body bytes: 59
+    raw: {"code":404,"fields":[],"reason":["No meta data for 4366"]}
+    pretty:
+{
+  "code": 404,
+  "fields": [],
+  "reason": [
+    "No meta data for 4366"
+  ]
+}
+    >> no artist/title fields spotted
+------------------------------------------------------------------
+[5] track-history (alt path spelling)
+    GET https://api.iheart.com/api/v3/live-meta/stream/4366/track-history
+    HTTP 404   final_url=https://api.iheart.com/api/v3/live-meta/stream/4366/track-history
+    body bytes: 56
+    raw: {"code":404,"fields":[],"reason":["HTTP 404 Not Found"]}
+    pretty:
+{
+  "code": 404,
+  "fields": [],
+  "reason": [
+    "HTTP 404 Not Found"
+  ]
+}
+    >> no artist/title fields spotted
+==================================================================
+RESULT SUMMARY
+  token: zc4366   numeric id tried: 4366
+  station id confirmed via liveStations: no
+  no now-playing endpoint produced artist/title.
+  -> none of the guessed endpoints worked as-is. The dumps above
+     show what each returned; we adjust the candidate list from those.
+log file: <TEMP>/re-moct-iheartbeat.log
+==================================================================
+[exit 1]

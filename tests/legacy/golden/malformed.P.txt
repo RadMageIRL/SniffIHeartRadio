@@ -1,0 +1,18 @@
+==================================================================
+SniffIHeartRadio PLAYLIST DUMP (-P)  run=2026-12-23T14:50:00
+input url: https://stream.revma.ihrhls.com/zc4366/hls.m3u8
+--- master playlist ---
+master final_url: https://n28a-e2.revma.ihrhls.com/zc4366/hls.m3u8?rj-ttl=5&rj-tok=FIXTURETOKEN
+variant uri: https://n28a-e2.revma.ihrhls.com/zc4366/40_fixture/playlist.m3u8
+--- media playlist ---
+media url: https://n28a-e2.revma.ihrhls.com/zc4366/40_fixture/playlist.m3u8
+--- EXTINF lines ---
+  #EXTINF:,title="unterminated
+  #EXTINF:nan
+------------------------------------------------------------------
+VERDICT
+  EXTINF segments: 2   with title=: 1   with artist=: 0
+  real song lines: 0   song_spot=T (ads): 0   song_spot=F (songs): 0   adContext: 0
+  => BARE: no inline song metadata. trackHistory JSON is the only now-playing source.
+==================================================================
+[exit 1]

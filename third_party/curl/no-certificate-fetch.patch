@@ -1,0 +1,30 @@
+Windows downloads missing issuer certificates from addresses inside the server's
+certificate. The server chooses those addresses, so they could point into a private
+network, past the destination policy. This patch turns that off. A server that leaves
+out an intermediate certificate is refused, as on Linux.
+
+--- a/lib/vtls/schannel.c
++++ b/lib/vtls/schannel.c
+@@ -896,7 +896,9 @@
+     }
+   }
+   else
+-    backend->use_manual_cred_validation = FALSE;
++    /* SniffIHeartRadio: always verify in Curl_verify_certificate, where the
++       chain can be built without network requests. */
++    backend->use_manual_cred_validation = TRUE;
+ 
+   backend->cred = NULL;
+ 
+--- a/lib/vtls/schannel_verify.c
++++ b/lib/vtls/schannel_verify.c
+@@ -759,6 +759,9 @@
+                                 NULL,
+                                 pCertContextServer->hCertStore,
+                                 &ChainPara,
++                                /* SniffIHeartRadio: never fetch the addresses
++                                   that the server's certificate names. */
++                                CERT_CHAIN_DISABLE_AIA |
+                                 (conn_config->no_revoke ? 0 :
+                                  CERT_CHAIN_REVOCATION_CHECK_CHAIN),
+                                 NULL,

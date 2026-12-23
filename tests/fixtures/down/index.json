@@ -1,0 +1,43 @@
+{
+ "description": "Upstream unreachable.",
+ "now": 1798037400,
+ "routes": [
+  {
+   "url": "https://api.iheart.com/api/v2/content/liveStations/4366",
+   "error": "connect"
+  },
+  {
+   "url": "https://api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta",
+   "error": "connect"
+  },
+  {
+   "url": "https://api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta?defaultMetadata=true",
+   "error": "connect"
+  },
+  {
+   "url": "https://us.api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta",
+   "error": "connect"
+  },
+  {
+   "url": "https://us.api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta?defaultMetadata=true",
+   "error": "connect"
+  },
+  {
+   "url": "https://api.iheart.com/api/v3/live-meta/stream/4366/trackHistory",
+   "error": "connect"
+  },
+  {
+   "url": "https://api.iheart.com/api/v3/live-meta/stream/4366/track-history",
+   "error": "connect"
+  },
+  {
+   "url": "https://stream.revma.ihrhls.com/zc4366/hls.m3u8",
+   "error": "connect"
+  },
+  {
+   "url": "https://stream.revma.ihrhls.com/zc4366/hls.m3u8?streamid=",
+   "prefix": true,
+   "error": "connect"
+  }
+ ]
+}

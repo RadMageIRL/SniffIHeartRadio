@@ -1,0 +1,13 @@
+# Writes web files into a C++ source file as byte arrays.
+set(src "// Generated from web/. Do not edit.\n#include \"web_assets.h\"\nnamespace sniff {\n")
+set(table "")
+foreach(f IN LISTS FILES)
+  get_filename_component(name "${f}" NAME)
+  string(MAKE_C_IDENTIFIER "${name}" id)
+  file(READ "${f}" hex HEX)
+  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," bytes "${hex}")
+  string(APPEND src "static const unsigned char ${id}[] = {${bytes}0x00};\n")
+  string(APPEND table "    {\"/${name}\", {reinterpret_cast<const char*>(${id}), sizeof ${id} - 1}},\n")
+endforeach()
+string(APPEND src "const std::map<std::string, std::string_view>& webAssets() {\n  static const std::map<std::string, std::string_view> m = {\n${table}  };\n  return m;\n}\n}\n")
+file(WRITE "${OUT}" "${src}")

@@ -1,0 +1,36 @@
+==================================================================
+SniffIHeartRadio  run=2026-12-23T14:50:00
+input url: https://stream.revma.ihrhls.com/zc4366/hls.m3u8
+extracted token: zc4366   candidate station_id (numeric part): 4366
+NOTE: whether the zc number equals iHeart's station id is exactly what
+      this probe is here to confirm -- watch the [1] liveStations result.
+------------------------------------------------------------------
+[1] liveStations (validates id + station name)
+    GET https://api.iheart.com/api/v2/content/liveStations/4366
+    (request failed to open, WinINet err=12029)
+------------------------------------------------------------------
+[2] currentTrackMeta (the now-playing)
+    GET https://api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta
+    (request failed to open, WinINet err=12029)
+------------------------------------------------------------------
+[3] trackHistory (recent songs)
+    GET https://api.iheart.com/api/v3/live-meta/stream/4366/trackHistory
+    (request failed to open, WinINet err=12029)
+------------------------------------------------------------------
+[4] currentTrackMeta on us.api host
+    GET https://us.api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta
+    (request failed to open, WinINet err=12029)
+------------------------------------------------------------------
+[5] track-history (alt path spelling)
+    GET https://api.iheart.com/api/v3/live-meta/stream/4366/track-history
+    (request failed to open, WinINet err=12029)
+==================================================================
+RESULT SUMMARY
+  token: zc4366   numeric id tried: 4366
+  station id confirmed via liveStations: no
+  no now-playing endpoint produced artist/title.
+  -> none of the guessed endpoints worked as-is. The dumps above
+     show what each returned; we adjust the candidate list from those.
+log file: <TEMP>/re-moct-iheartbeat.log
+==================================================================
+[exit 1]

@@ -1,0 +1,163 @@
+{
+ "description": "Unexpected types, truncated JSON, HTML in place of JSON, and a damaged playlist.",
+ "now": 1798037400,
+ "routes": [
+  {
+   "url": "https://api.iheart.com/api/v2/content/liveStations/4366",
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body": "{\"hits\":[{\"id\":4366,\"name\":\"92.5 The"
+  },
+  {
+   "url": "https://api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta",
+   "status": 200,
+   "headers": {
+    "Content-Type": "text/html"
+   },
+   "body": "<html><body>Service unavailable</body></html>"
+  },
+  {
+   "url": "https://api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta?defaultMetadata=true",
+   "status": 200,
+   "headers": {
+    "Content-Type": "text/html"
+   },
+   "body": "<html></html>"
+  },
+  {
+   "url": "https://us.api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta",
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body": "[]"
+  },
+  {
+   "url": "https://us.api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta?defaultMetadata=true",
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body": "[]"
+  },
+  {
+   "url": "https://api.iheart.com/api/v3/live-meta/stream/4366/trackHistory",
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "json": {
+    "meta": {
+     "offset": 0,
+     "pageSize": 10,
+     "totalSize": 2604
+    },
+    "data": [
+     {
+      "title": 7,
+      "artist": null,
+      "startTime": null,
+      "endTime": "soon",
+      "trackDuration": []
+     },
+     "not an object"
+    ]
+   }
+  },
+  {
+   "url": "https://api.iheart.com/api/v3/live-meta/stream/4366/track-history",
+   "status": 404,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "json": {
+    "code": 404,
+    "reason": [
+     "HTTP 404 Not Found"
+    ],
+    "fields": []
+   }
+  },
+  {
+   "url": "https://stream.revma.ihrhls.com/zc4366/hls.m3u8",
+   "status": 302,
+   "headers": {
+    "Location": "https://n28a-e2.revma.ihrhls.com/zc4366/hls.m3u8?rj-ttl=5&rj-tok=FIXTURETOKEN"
+   },
+   "body": ""
+  },
+  {
+   "url": "https://n28a-e2.revma.ihrhls.com/zc4366/hls.m3u8?rj-ttl=5&rj-tok=FIXTURETOKEN",
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/vnd.apple.mpegurl; charset=UTF-8"
+   },
+   "lines": [
+    "#EXTM3U",
+    "#EXT-X-STREAM-INF:BANDWIDTH=24000,CODECS=\"mp4a.40.2\"",
+    "https://n28a-e2.revma.ihrhls.com/zc4366/40_fixture/playlist.m3u8"
+   ]
+  },
+  {
+   "url": "https://stream.revma.ihrhls.com/zc4366/hls.m3u8?streamid=",
+   "prefix": true,
+   "status": 302,
+   "headers": {
+    "Location": "https://n28a-e2.revma.ihrhls.com/zc4366/hls.m3u8?rj-ttl=5&rj-tok=FIXTUREDIGITAL&streamid=4366"
+   },
+   "body": ""
+  },
+  {
+   "url": "https://n28a-e2.revma.ihrhls.com/zc4366/hls.m3u8?rj-ttl=5&rj-tok=FIXTUREDIGITAL&streamid=4366",
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/vnd.apple.mpegurl; charset=UTF-8"
+   },
+   "lines": [
+    "#EXTM3U",
+    "#EXT-X-STREAM-INF:BANDWIDTH=24000,CODECS=\"mp4a.40.2\"",
+    "https://n28a-e2.revma.ihrhls.com/zc4366/40_digital/playlist.m3u8?streamid=4366"
+   ]
+  },
+  {
+   "url": "https://n28a-e2.revma.ihrhls.com/zc4366/40_fixture/playlist.m3u8",
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/vnd.apple.mpegurl; charset=UTF-8"
+   },
+   "lines": [
+    "#EXTM3U",
+    "#EXT-X-TARGETDURATION:abc",
+    "#EXT-X-MEDIA-SEQUENCE:",
+    "#EXTINF:,title=\"unterminated",
+    "seg-without-number.aac",
+    "#EXTINF:nan"
+   ]
+  },
+  {
+   "url": "https://n28a-e2.revma.ihrhls.com/zc4366/40_digital/playlist.m3u8?streamid=4366",
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/vnd.apple.mpegurl; charset=UTF-8"
+   },
+   "lines": [
+    "#EXTM3U",
+    "#EXT-X-TARGETDURATION:abc",
+    "#EXT-X-MEDIA-SEQUENCE:",
+    "#EXTINF:,title=\"unterminated",
+    "seg-without-number.aac",
+    "#EXTINF:nan"
+   ]
+  },
+  {
+   "url": "https://cloud-proxy-hls.revma.ihrhls.com/zc4366/40_fixture/main/1.aac?rj-org=n28a-e2",
+   "status": 200,
+   "headers": {
+    "Content-Type": "audio/aac"
+   },
+   "hex": "49443304000000ffffff"
+  }
+ ]
+}

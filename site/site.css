@@ -1,0 +1,39 @@
+/* Colors, type and controls come from style.css, the style of the application. */
+.brand { display: flex; align-items: center; gap: 10px; font-size: 17px; text-decoration: none; }
+.top .brand { color: var(--ink); }
+.site { margin-left: auto; display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.home, .guide, .foot { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+.home { display: grid; grid-template-columns: minmax(0, 1fr); gap: 56px; padding-top: 56px; padding-bottom: 64px; }
+.home section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.home p, .guide p, .guide li { max-width: 72ch; }
+.lead h1 { font-size: clamp(26px, 4vw, 38px); line-height: 1.15; max-width: 24ch; text-wrap: balance; }
+.lead p { font-size: 17px; }
+.lead .quiet { font-size: 15px; }
+.home h2, .guide h2 { font-size: 22px; }
+.home a, .guide a, .foot a { color: var(--accent); }
+.home a.button { font-size: 16px; padding: 9px 16px; color: var(--ink); }
+.home a.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px 40px; }
+.two h3 { margin-bottom: 4px; }
+.shot { display: block; width: 100%; height: auto; max-height: 560px; object-fit: cover; object-position: top; border: 1px solid var(--line); border-radius: 8px; }
+.hash { color: var(--soft); font-size: 12px; overflow-wrap: anywhere; }
+.guide { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 48px; padding-top: 40px; padding-bottom: 64px; }
+.guide nav ul { list-style: none; position: sticky; top: 24px; display: grid; gap: 8px; }
+.guide nav a { text-decoration: none; }
+.guide nav a:hover { text-decoration: underline; }
+article { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+article h1 { font-size: 30px; }
+article h2 { margin-top: 32px; padding-top: 20px; border-top: 1px solid var(--line); }
+article h3 { margin: 14px 0 0; font-size: 17px; }
+article ul { padding-left: 22px; display: grid; gap: 5px; }
+article code, .home code { font-family: var(--mono); font-size: .92em; }
+article :not(pre) > code { background: var(--sunk); border-radius: 4px; padding: 1px 5px; overflow-wrap: anywhere; }
+.foot { border-top: 1px solid var(--line); padding-top: 24px; padding-bottom: 40px; color: var(--soft); display: grid; gap: 6px; font-size: 14px; }
+@media (max-width: 860px) {
+  .home, .guide, .foot { padding-left: 16px; padding-right: 16px; }
+  .home { padding-top: 32px; gap: 44px; }
+  .guide { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .guide nav ul { position: static; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .site { margin-left: 0; }
+  .shot { max-height: 320px; }
+}

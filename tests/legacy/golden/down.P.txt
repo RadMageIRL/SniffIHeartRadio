@@ -1,0 +1,6 @@
+==================================================================
+SniffIHeartRadio PLAYLIST DUMP (-P)  run=2026-12-23T14:50:00
+input url: https://stream.revma.ihrhls.com/zc4366/hls.m3u8
+--- master playlist ---
+master GET failed status=0 win_err=12029
+[exit 1]

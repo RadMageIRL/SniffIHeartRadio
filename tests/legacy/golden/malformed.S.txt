@@ -1,0 +1,79 @@
+==================================================================
+SniffIHeartRadio  run=2026-12-23T14:50:00
+input url: https://stream.revma.ihrhls.com/zc4366/hls.m3u8
+extracted token: zc4366   candidate station_id (numeric part): 4366
+NOTE: whether the zc number equals iHeart's station id is exactly what
+      this probe is here to confirm -- watch the [1] liveStations result.
+------------------------------------------------------------------
+[1] liveStations (validates id + station name)
+    GET https://api.iheart.com/api/v2/content/liveStations/4366
+    HTTP 200   final_url=https://api.iheart.com/api/v2/content/liveStations/4366
+    body bytes: 36
+    raw: {"hits":[{"id":4366,"name":"92.5 The
+    (body is not valid JSON)
+------------------------------------------------------------------
+[2] currentTrackMeta (the now-playing)
+    GET https://api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta
+    HTTP 200   final_url=https://api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta
+    body bytes: 45
+    raw: <html><body>Service unavailable</body></html>
+    (body is not valid JSON)
+------------------------------------------------------------------
+[3] trackHistory (recent songs)
+    GET https://api.iheart.com/api/v3/live-meta/stream/4366/trackHistory
+    HTTP 200   final_url=https://api.iheart.com/api/v3/live-meta/stream/4366/trackHistory
+    body bytes: 156
+    raw: {"data":[{"artist":null,"endTime":"soon","startTime":null,"title":7,"trackDuration":[]},"not an object"],"meta":{"offset":0,"pageSize":10,"totalSize":2604}}
+    pretty:
+{
+  "data": [
+    {
+      "artist": null,
+      "endTime": "soon",
+      "startTime": null,
+      "title": 7,
+      "trackDuration": []
+    },
+    "not an object"
+  ],
+  "meta": {
+    "offset": 0,
+    "pageSize": 10,
+    "totalSize": 2604
+  }
+}
+    >> no artist/title fields spotted
+------------------------------------------------------------------
+[4] currentTrackMeta on us.api host
+    GET https://us.api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta
+    HTTP 200   final_url=https://us.api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta
+    body bytes: 2
+    raw: []
+    pretty:
+[]
+    >> no artist/title fields spotted
+------------------------------------------------------------------
+[5] track-history (alt path spelling)
+    GET https://api.iheart.com/api/v3/live-meta/stream/4366/track-history
+    HTTP 404   final_url=https://api.iheart.com/api/v3/live-meta/stream/4366/track-history
+    body bytes: 56
+    raw: {"code":404,"fields":[],"reason":["HTTP 404 Not Found"]}
+    pretty:
+{
+  "code": 404,
+  "fields": [],
+  "reason": [
+    "HTTP 404 Not Found"
+  ]
+}
+    >> no artist/title fields spotted
+==================================================================
+RESULT SUMMARY
+  token: zc4366   numeric id tried: 4366
+  station id confirmed via liveStations: no
+  no now-playing endpoint produced artist/title.
+  -> none of the guessed endpoints worked as-is. The dumps above
+     show what each returned; we adjust the candidate list from those.
+log file: <TEMP>/re-moct-iheartbeat.log
+==================================================================
+[exit 1]

@@ -1,0 +1,157 @@
+==================================================================
+SniffIHeartRadio  run=2026-12-23T14:50:00
+input url: https://stream.revma.ihrhls.com/zc4366/hls.m3u8
+extracted token: zc4366   candidate station_id (numeric part): 4366
+NOTE: whether the zc number equals iHeart's station id is exactly what
+      this probe is here to confirm -- watch the [1] liveStations result.
+------------------------------------------------------------------
+[1] liveStations (validates id + station name)
+    GET https://api.iheart.com/api/v2/content/liveStations/4366
+    HTTP 200   final_url=https://api.iheart.com/api/v2/content/liveStations/4366
+    body bytes: 773
+    raw: {"duration":4,"hits":[{"band":"FM","callLetters":"KBEB-FM","description":"Sacramento's Christmas Favorites","format":"ACMAINSTREAM","freq":"92.5","genres":[{"id":97,"name":"Holiday","primary":false},{"id":13,"name":"Mix","primary":true}],"id":4366,"isActive":true,"logo":"https://i.iheart.com/v3/re/assets.streams/fixture","markets":[{"city":"Sacramento","name":"SACRAMENTO-CA","primary":true,"stateAbbreviation":"CA"}],"name":"92.5 The Breeze","provider":"Clear Channel","responseType":"LIVE","score":0.0,"streams":{"hls_stream":"http://stream.revma.ihrhls.com/zc4366/hls.m3u8","secure_hls_stream":"https://stream.revma.ihrhls.com/zc4366/hls.m3u8","secure_shoutcast_stream":"https://stream.revma.ihrhls.com/zc4366"},"website":"https://925thebreeze.iheart.com"}],"total":1}
+    pretty:
+{
+  "duration": 4,
+  "hits": [
+    {
+      "band": "FM",
+      "callLetters": "KBEB-FM",
+      "description": "Sacramento's Christmas Favorites",
+      "format": "ACMAINSTREAM",
+      "freq": "92.5",
+      "genres": [
+        {
+          "id": 97,
+          "name": "Holiday",
+          "primary": false
+        },
+        {
+          "id": 13,
+          "name": "Mix",
+          "primary": true
+        }
+      ],
+      "id": 4366,
+      "isActive": true,
+      "logo": "https://i.iheart.com/v3/re/assets.streams/fixture",
+      "markets": [
+        {
+          "city": "Sacramento",
+          "name": "SACRAMENTO-CA",
+          "primary": true,
+          "stateAbbreviation": "CA"
+        }
+      ],
+      "name": "92.5 The Breeze",
+      "provider": "Clear Channel",
+      "responseType": "LIVE",
+      "score": 0.0,
+      "streams": {
+        "hls_stream": "http://stream.revma.ihrhls.com/zc4366/hls.m3u8",
+        "secure_hls_stream": "https://stream.revma.ihrhls.com/zc4366/hls.m3u8",
+        "secure_shoutcast_stream": "https://stream.revma.ihrhls.com/zc4366"
+      },
+      "website": "https://925thebreeze.iheart.com"
+    }
+  ],
+  "total": 1
+}
+    >> spotted station name-ish: "KBEB-FM"
+------------------------------------------------------------------
+[2] currentTrackMeta (the now-playing)
+    GET https://api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta
+    HTTP 410   final_url=https://api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta
+    body bytes: 59
+    raw: {"code":410,"fields":[],"reason":["No meta data for 4366"]}
+    pretty:
+{
+  "code": 410,
+  "fields": [],
+  "reason": [
+    "No meta data for 4366"
+  ]
+}
+    >> no artist/title fields spotted
+------------------------------------------------------------------
+[3] trackHistory (recent songs)
+    GET https://api.iheart.com/api/v3/live-meta/stream/4366/trackHistory
+    HTTP 200   final_url=https://api.iheart.com/api/v3/live-meta/stream/4366/trackHistory
+    body bytes: 546
+    raw: {"data":[{"album":"Fixture Album","artist":"Trans-Siberian Orchestra","artistId":1,"dataSource":"Pnp","endTime":1798037000,"imagePath":"http://image.iheart.com/fixture.jpg","startTime":1798036700,"title":"Christmas Canon","trackDuration":300,"trackId":2},{"album":"Fixture Album","artist":"Burl Ives","artistId":1,"dataSource":"Pnp","endTime":1798036700,"imagePath":"http://image.iheart.com/fixture.jpg","startTime":1798036500,"title":"A Holly Jolly Christmas","trackDuration":132,"trackId":2}],"meta":{"offset":0,"pageSize":10,"totalSize":2604}}
+    pretty:
+{
+  "data": [
+    {
+      "album": "Fixture Album",
+      "artist": "Trans-Siberian Orchestra",
+      "artistId": 1,
+      "dataSource": "Pnp",
+      "endTime": 1798037000,
+      "imagePath": "http://image.iheart.com/fixture.jpg",
+      "startTime": 1798036700,
+      "title": "Christmas Canon",
+      "trackDuration": 300,
+      "trackId": 2
+    },
+    {
+      "album": "Fixture Album",
+      "artist": "Burl Ives",
+      "artistId": 1,
+      "dataSource": "Pnp",
+      "endTime": 1798036700,
+      "imagePath": "http://image.iheart.com/fixture.jpg",
+      "startTime": 1798036500,
+      "title": "A Holly Jolly Christmas",
+      "trackDuration": 132,
+      "trackId": 2
+    }
+  ],
+  "meta": {
+    "offset": 0,
+    "pageSize": 10,
+    "totalSize": 2604
+  }
+}
+    >> spotted now-playing: artist="Trans-Siberian Orchestra" title="Christmas Canon"
+------------------------------------------------------------------
+[4] currentTrackMeta on us.api host
+    GET https://us.api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta
+    HTTP 410   final_url=https://us.api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta
+    body bytes: 59
+    raw: {"code":410,"fields":[],"reason":["No meta data for 4366"]}
+    pretty:
+{
+  "code": 410,
+  "fields": [],
+  "reason": [
+    "No meta data for 4366"
+  ]
+}
+    >> no artist/title fields spotted
+------------------------------------------------------------------
+[5] track-history (alt path spelling)
+    GET https://api.iheart.com/api/v3/live-meta/stream/4366/track-history
+    HTTP 404   final_url=https://api.iheart.com/api/v3/live-meta/stream/4366/track-history
+    body bytes: 56
+    raw: {"code":404,"fields":[],"reason":["HTTP 404 Not Found"]}
+    pretty:
+{
+  "code": 404,
+  "fields": [],
+  "reason": [
+    "HTTP 404 Not Found"
+  ]
+}
+    >> no artist/title fields spotted
+==================================================================
+RESULT SUMMARY
+  token: zc4366   numeric id tried: 4366
+  station id confirmed via liveStations: YES
+  station name: Sacramento's Christmas Favorites
+  WORKING now-playing endpoint: https://api.iheart.com/api/v3/live-meta/stream/4366/trackHistory
+  current now-playing: artist="Trans-Siberian Orchestra" title="Christmas Canon"
+sidecar written: <TEMP>/re-moct-iheart-stations.json
+log file: <TEMP>/re-moct-iheartbeat.log
+==================================================================
+[exit 0]

@@ -1,0 +1,17 @@
+==================================================================
+SniffIHeartRadio MODULE TEST (-M)  run=2026-12-23T14:50:00
+input url: https://stream.revma.ihrhls.com/zc4366/hls.m3u8
+isIHeartUrl: yes
+--- resolve() ---
+    iheart: GET open failed err=12029 https://api.iheart.com/api/v2/content/liveStations/4366
+    iheart: liveStations HTTP 0 (continuing; id from zc)
+    iheart: self-resolved zc4366 id=4366 name=""
+    iheart: sidecar written zc4366
+resolved=true station_id=4366 name=""
+--- pollNowPlaying() ---
+    iheart: GET open failed err=12029 https://api.iheart.com/api/v3/live-meta/stream/4366/trackHistory
+    iheart: trackHistory HTTP 0
+now-playing: (empty - ad/talk break, or error; caller shows live stream)
+sidecar: <TEMP>/re-moct-iheart-stations.json
+==================================================================
+[exit 1]

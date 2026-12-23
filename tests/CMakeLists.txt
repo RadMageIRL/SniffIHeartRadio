@@ -1,0 +1,12 @@
+add_executable(unit_tests unit/main.cpp unit/test_net.cpp unit/test_parse.cpp unit/test_core.cpp unit/test_web.cpp)
+target_link_libraries(unit_tests PRIVATE sniffweb)
+set(SNIFF_FIXTURES "${CMAKE_CURRENT_SOURCE_DIR}/fixtures" CACHE STRING "Folder with the recorded responses, as the unit tests see it")
+target_compile_definitions(unit_tests PRIVATE FIXTURES="${SNIFF_FIXTURES}")
+add_test(NAME unit COMMAND unit_tests)
+
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  add_test(NAME legacy COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/legacy_golden.py $<TARGET_FILE:SniffIHeartRadio>)
+  add_test(NAME integration COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/integration.py $<TARGET_FILE:SniffIHeartRadio>)
+  set_tests_properties(unit legacy integration PROPERTIES TIMEOUT 240)
+endif()

@@ -1,0 +1,13 @@
+{
+  "zc1": {
+    "meta_url": "x",
+    "station_id": 1,
+    "station_name": "Keep"
+  },
+  "zc4366": {
+    "meta_url": "https://api.iheart.com/api/v3/live-meta/stream/4366/currentTrackMeta",
+    "resolved_at": "2026-12-23T14:50:00",
+    "station_id": 4366,
+    "station_name": "Sacramento's Christmas Favorites"
+  }
+}

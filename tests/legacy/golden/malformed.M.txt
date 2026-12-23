@@ -1,0 +1,12 @@
+==================================================================
+SniffIHeartRadio MODULE TEST (-M)  run=2026-12-23T14:50:00
+input url: https://stream.revma.ihrhls.com/zc4366/hls.m3u8
+isIHeartUrl: yes
+--- resolve() ---
+    iheart: self-resolved zc4366 id=4366 name=""
+    iheart: sidecar written zc4366
+resolved=true station_id=4366 name=""
+--- pollNowPlaying() ---
+terminate called after throwing an instance of 'nlohmann::json_abi_v3_11_3::detail::type_error'
+  what():  [json.exception.type_error.302] type must be number, but is null
+[exit 127]
