@@ -10,7 +10,7 @@
 namespace sniff {
 
 // Limits on text from upstream. Real titles are far shorter.
-static constexpr size_t kText = 512, kUri = 4096, kListLimit = 5000;
+static constexpr size_t kText = 512, kUri = 4096, kKeyUri = 64 * 1024, kListLimit = 5000;  // a key can be embedded in its address
 
 static bool digits(std::string_view s) {
     return !s.empty() && s.size() <= 9 &&
@@ -143,6 +143,7 @@ std::optional<Track> parseTrack(const json& o) {
     t.title = clip(trim(getString(o, "title")), kText);
     t.artist = clip(trim(getString(o, "artist")), kText);
     if (t.title.empty() && t.artist.empty()) return std::nullopt;
+    for (const char* k : {"title", "artist"}) t.odd = t.odd || (o.contains(k) && !o[k].is_string());
     t.album = clip(getString(o, "album"), kText);
     t.art_url = clip(getString(o, "imagePath"), kText);
     t.data_source = clip(getString(o, "dataSource"), kText);
@@ -164,7 +165,7 @@ History parseHistory(const json& j) {
     h.shape_ok = true;
     for (const auto& e : j["data"]) {
         ++h.entries;
-        if (auto t = parseTrack(e)) h.tracks.push_back(std::move(*t));
+        if (auto t = parseTrack(e)) { h.odd += t->odd ? 1 : 0; h.tracks.push_back(std::move(*t)); }
         else ++h.unusable;
     }
     return h;
@@ -284,12 +285,44 @@ static SegmentClass classify(const Segment& s) {
     if (block_end) return SegmentClass::Boundary;
     if (spot != "T" && !block) {
         if (!s.artist.empty()) return SegmentClass::Song;
-        return spot == "M" || spot == "F" ? SegmentClass::Song : SegmentClass::Unknown;
+        // Sponsor promos and empty entries carry M or F as well, but never an artist.
+        return spot.empty() || (!trim(s.title).empty() && s.attr("length") != "00:00:00") ? SegmentClass::Unknown : SegmentClass::Boundary;
     }
     if (s.attr("length") == "00:00:00") return SegmentClass::Boundary;
     // An instance id of -1 marks station promos and liners; a real id marks a paid spot.
     if (spot == "T" && inst == "-1") return SegmentClass::Promo;
     return SegmentClass::Ad;
+}
+
+Tagged readTagged(const std::string& title, const std::string& artist, const std::string& text) {
+    Tagged t;
+    t.item.title = title;
+    t.item.artist = trim(artist);
+    t.item.attrs = readAttrs(text);
+    if (title.rfind("text=\"", 0) == 0) {
+        const auto more = readAttrs(title);
+        t.item.title = trim(lookup(more, "text"));
+        t.fields = true;
+        for (const auto& kv : more) if (kv.first != "text" && t.item.attr(kv.first).empty()) t.item.attrs.push_back(kv);
+    }
+    for (const char* k : {"song_spot", "spotInstanceId", "length"}) t.fields = t.fields || !t.item.attr(k).empty();
+    for (auto& [k, x] : t.item.attrs) x = clip(std::move(x), kText);
+    if (t.fields) t.item.cls = classify(t.item);
+    return t;
+}
+Tagged readTaggedIcy(const std::string& s) {
+    const size_t a = s.find("\",artist=\""), u = s.find("\",url=\"");  // the inner quotes are not escaped here
+    if (s.rfind("title=\"", 0) == 0 && a != std::string::npos && u != std::string::npos && a < u) {
+        Tagged t = readTagged(s.substr(7, a - 7), s.substr(a + 10, u - a - 10), s.substr(u + 7));
+        t.item.title = clip(t.item.title, kText);
+        return t;
+    }
+    const size_t p = s.rfind("text=\"", 0) == 0 ? 0 : s.find("- text=\"");
+    if (p == std::string::npos || (p > 0 && s[p - 1] != ' ')) return {};
+    const std::string rest = s.substr(s[p] == '-' ? p + 2 : p);
+    Tagged t = readTagged(rest, s.substr(0, p), "");
+    t.item.title = clip(t.item.title, kText);
+    return t;
 }
 
 long long trailingNumber(const std::string& uri) {
@@ -311,6 +344,9 @@ Playlist parsePlaylist(std::string_view body) {
     p.valid = true;
     Segment seg;
     Variant var;
+    std::string map;
+    long long map_from = 0, map_length = 0;
+    std::vector<int> active;  // a key tag stays in force until the next one with the same key format
     bool have_seg = false, have_var = false;
     const auto warn = [&](std::string m) { if (p.warnings.size() < 10) p.warnings.push_back(std::move(m)); };
     const auto number = [&](std::string_view v, const char* what) -> long long {
@@ -320,6 +356,13 @@ Playlist parsePlaylist(std::string_view body) {
             return -1;
         }
         return std::stoll(t);
+    };
+    constexpr long long kFar = 1LL << 53;  // no file is larger, and sums stay far from an overflow
+    const auto range = [&](const std::string& r, const char* what, long long& from, long long& length) {  // length[@start]; -1 when there is no start
+        const size_t at = r.find('@');
+        length = std::max(0LL, number(std::string_view(r).substr(0, at), what));
+        from = at == std::string::npos ? -1 : std::max(0LL, number(std::string_view(r).substr(at + 1), what));
+        if (length > kFar || from > kFar) { warn(std::string(what) + " is not usable."); from = length = 0; }
     };
     for (size_t i = 0; i < body.size();) {
         size_t e = body.find('\n', i);
@@ -334,7 +377,12 @@ Playlist parsePlaylist(std::string_view body) {
             const auto a = readAttrs(val());
             var = {};
             var.codecs = clip(toUtf8(lookup(a, "CODECS")), 128);
+            var.audio = clip(toUtf8(lookup(a, "AUDIO")), 128);
             var.bandwidth = std::max(0LL, number(lookup(a, "BANDWIDTH"), "BANDWIDTH"));
+        } else if (tag("#EXT-X-MEDIA:")) {
+            const auto a = readAttrs(val());
+            AudioTrack t{clip(toUtf8(lookup(a, "GROUP-ID")), 128), clip(toUtf8(lookup(a, "NAME")), 128), clip(toUtf8(lookup(a, "LANGUAGE")), 32), lookup(a, "URI"), lookup(a, "DEFAULT") == "YES"};
+            if (lookup(a, "TYPE") == "AUDIO" && t.uri.size() <= kUri && p.audio_tracks.size() < 100) p.audio_tracks.push_back(std::move(t));
         } else if (tag("#EXT-X-MEDIA-SEQUENCE:")) {
             p.media_sequence = number(val(), "EXT-X-MEDIA-SEQUENCE");
         } else if (tag("#EXT-X-TARGETDURATION:")) {
@@ -343,6 +391,35 @@ Playlist parsePlaylist(std::string_view body) {
             seg.discontinuity = true;
         } else if (tag("#EXT-X-PROGRAM-DATE-TIME:")) {
             seg.program_time = clip(toUtf8(val()), 64);
+        } else if (tag("#EXT-X-MAP:")) {
+            const auto a = readAttrs(val());
+            map = lookup(a, "URI");
+            if (map.size() > kUri) map.clear();
+            map_from = map_length = 0;
+            if (const std::string r = trim(lookup(a, "BYTERANGE")); !r.empty()) range(r, "The BYTERANGE of EXT-X-MAP", map_from, map_length);
+            map_from = std::max(0LL, map_from);
+        } else if (tag("#EXT-X-KEY:") || tag("#EXT-X-SESSION-KEY:")) {
+            const auto a = readAttrs(val());
+            const auto text = [&](const char* k, size_t max) { return clip(toUtf8(lookup(a, k)), max); };
+            KeyTag k{text("METHOD", 32), trim(lookup(a, "URI")), text("IV", 64), text("KEYFORMAT", 128), text("KEYFORMATVERSIONS", 64)};
+            if (k.method.empty()) { warn("A key tag has no METHOD."); k.method = "not stated"; }
+            if (k.uri.size() > kKeyUri) { warn("A key address was too long and was left out."); k.uri.clear(); }
+            if (tag("#EXT-X-SESSION-KEY:")) {
+                if (k.method != "NONE" && p.session_keys.size() < 100) p.session_keys.push_back(std::move(k));
+            } else if (k.method == "NONE") {
+                active.clear();
+            } else if (p.keys.size() >= 2 * kListLimit) {
+                warn("The playlist has more key tags than are kept.");
+            } else {
+                const auto format = [](const KeyTag& t) { return t.format.empty() ? std::string("identity") : lower(t.format); };
+                const int at = static_cast<int>(p.keys.size());
+                const auto same = std::find_if(active.begin(), active.end(), [&](int i) { return format(p.keys[static_cast<size_t>(i)]) == format(k); });
+                if (same != active.end()) *same = at;
+                else if (active.size() < 16) active.push_back(at);
+                p.keys.push_back(std::move(k));
+            }
+        } else if (tag("#EXT-X-BYTERANGE:")) {  // without a start it follows the range before it
+            range(trim(val()), "EXT-X-BYTERANGE", seg.range_from, seg.range_length);
         } else if (tag("#EXT-X-ENDLIST")) {
             p.ended = true;
         } else if (tag("#EXTINF:")) {
@@ -360,9 +437,10 @@ Playlist parsePlaylist(std::string_view body) {
             const bool attrs = rest.rfind("title=\"", 0) == 0 || rest.find(",title=\"") != std::string::npos;
             seg.title = clip(trim(attrs ? lookup(a, "title") : rest), kText);
             if (attrs) {
-                seg.artist = clip(trim(lookup(a, "artist")), kText);
-                seg.attrs = readAttrs(lookup(a, "url"));
-                for (auto& [k, x] : seg.attrs) x = clip(std::move(x), kText);
+                Tagged t = readTagged(trim(lookup(a, "title")), clip(trim(lookup(a, "artist")), kText), lookup(a, "url"));
+                seg.title = clip(std::move(t.item.title), kText);
+                seg.artist = std::move(t.item.artist);
+                seg.attrs = std::move(t.item.attrs);
                 seg.cls = classify(seg);
             }
         } else if (line[0] != '#') {
@@ -378,7 +456,14 @@ Playlist parsePlaylist(std::string_view body) {
                 have_var = false;
             } else if (have_seg) {
                 seg.uri = line;
+                if (seg.range_from < 0) seg.range_from = !p.segments.empty() && p.segments.back().uri == line ? p.segments.back().range_from + p.segments.back().range_length : 0;
+                if (seg.range_from > kFar) { warn("EXT-X-BYTERANGE is not usable."); seg.range_from = seg.range_length = 0; }
                 seg.file_number = trailingNumber(line);
+                seg.map_uri = map;
+                seg.map_from = map_from;
+                seg.map_length = map_length;
+                seg.keys = active;
+                if (!active.empty()) seg.key_method = p.keys[static_cast<size_t>(active.front())].method;
                 if (p.media_sequence >= 0) seg.sequence = p.media_sequence + p.segment_total;
                 ++p.segment_total;
                 p.segments.push_back(seg);
@@ -392,6 +477,13 @@ Playlist parsePlaylist(std::string_view body) {
     if (have_seg) warn("The last EXTINF has no segment URI.");
     if (p.segments.size() > kListLimit) p.segments.erase(p.segments.begin(), p.segments.end() - kListLimit);
     return p;
+}
+
+const AudioTrack* audioTrackFor(const Playlist& master, const Variant& v) {
+    const AudioTrack* pick = nullptr;
+    for (const auto& t : master.audio_tracks)
+        if (!v.audio.empty() && t.group == v.audio && (!pick || (t.preset && !pick->preset))) pick = &t;
+    return pick && !pick->uri.empty() && pick->uri != v.uri ? pick : nullptr;
 }
 
 // ---- ID3 -------------------------------------------------------------------
@@ -531,6 +623,8 @@ IcyInfo parseIcy(std::string_view body, std::size_t metaint) {
             std::string_view b = body.substr(i, n);
             b = b.substr(0, b.find('\0'));
             r.raw = toUtf8(b);
+            const bool plain = std::all_of(b.begin(), b.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80; });
+            r.encoding = plain ? "ascii" : isUtf8(b) ? "utf-8" : r.raw.find("\xEF\xBF\xBD") != std::string::npos || r.raw.size() <= b.size() ? "damaged utf-8" : "not utf-8";
             const auto field = [&](const char* key) -> std::string {
                 const size_t s = r.raw.find(std::string(key) + "='");
                 if (s == std::string::npos) return {};

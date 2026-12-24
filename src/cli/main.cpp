@@ -37,11 +37,13 @@ const Command kCommands[] = {
     {"metadata", "<station|url>", "Find what is playing, and where that answer comes from",
      "Reads the segment ID3 tags, the playlist, ICY metadata and the iHeart API, then ranks the answers.\n\n"
      "  --all-endpoints     Also try the alternate API addresses the original sniffer used\n"
-     "  --no-id3            Do not read the start of the newest segment\n"
+     "  --no-id3            Do not read the newest segment, so no ID3 tags and no format check of it\n"
      "  --save              Store the confirmed station in the cache shared with RE-MOCT\n"},
-    {"stream", "<station|url>", "Inspect a stream: redirects, playlists, segments, ICY and ID3",
-     "Works with HLS, Shoutcast and Icecast streams, and with PLS and M3U files that point at one.\n\n"
-     "  --no-id3            Do not read the start of the newest segment\n"},
+    {"stream", "<station|url>", "Inspect a stream: redirects, playlists, segments, audio format, ICY and ID3",
+     "Works with HLS, Shoutcast and Icecast streams, and with PLS and M3U files that point at one.\n"
+         "Compares the declared audio format with the data, and shows encryption, DRM signals and logins.\n"
+         "An ordinary key is read the way a player reads it, only to check the audio. Licenses are never requested.\n\n"
+     "  --no-id3            Do not read the newest segment, so no ID3 tags and no format check of it\n"},
     {"latency", "<station|url>", "Measure response times and live edge movement",
      "  --samples N         Number of samples, 1 to 120 (default 5)\n"
      "  --interval SEC      Seconds between samples, 2 to 300 (default 5)\n"

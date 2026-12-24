@@ -184,7 +184,7 @@ rc, out, _ = cli("station", "4366", "-q", *replay("missing"))
 check("quiet prints nothing", rc == 1 and out == "")
 rc, out, _ = cli("stream", "4366", "--format", "csv", *replay("song"))
 rows = list(csv.reader(io.StringIO(out)))
-check("CSV is regular", len(rows) == 4 and {len(r) for r in rows} == {6} and rows[0][0] == "Sequence", rows)
+check("CSV is regular", len(rows) == 4 and {len(r) for r in rows} == {14} and rows[0][0] == "Sequence", rows)
 raw = subprocess.run([EXE, "stream", "4366", "--format", "csv", *replay("song")], capture_output=True, env=ENV).stdout
 check("CSV line ends are single", b"\r\r" not in raw and raw.count(b"\r\n") == 4, raw)
 rc, out, _ = cli("report", "4366", *replay("song"))
@@ -317,6 +317,39 @@ for scenario in ("song", "break", "down", "missing", "malformed"):
         _, mine = cli_json(kind, "4366", *args, *replay(scenario))
         check(f"parity {scenario} {kind}", steady(web) == steady(mine), "documents differ")
     s.close()
+
+# Sound in a separate track: only what was read counts, and both interfaces say the same.
+s = Service("--no-history", *replay("separate"))
+for case, result, words in [("good", "match", "Confirmed match"), ("wrong", "mismatch", "Confirmed mismatch: format"), ("missing", "unverified", "Declared but not verified")]:
+    address = f"https://video.example/{case}.m3u8"
+    web = s.run("stream", address)[1]
+    rc, mine = cli_json("stream", address, *replay("separate"))
+    a = mine["stream"]["audio"]
+    check(f"separate track {case}", rc == 0 and a["result"] == result and a["track"]["name"] == "English" and a["declared"][0]["verdict"] == result, a)
+    check(f"parity separate {case}", steady(web) == steady(mine), "documents differ")
+    for f in ("text", "md"):
+        out = cli("stream", address, *replay("separate"), "--format", f)[1]
+        check(f"separate track {case} as {f}", words in out and (case != "missing" or "Confirmed" not in out), out)
+s.close()
+
+# Protection: ordinary encryption, a login, DRM and a false declaration are told apart, in every report.
+s = Service("--no-history", *replay("protected"))
+for case, kind, sure, words in [
+        ("open.m3u8", "encrypted", "confirmed", "Ordinary encryption (confirmed)"), ("login.m3u8", "encrypted", "declared", "asks for a login (HTTP 401)"), ("wrongkey.m3u8", "encrypted", "declared", "tried, no known audio came out"),
+        ("session.m3u8", "drm", "declared", "Apple FairPlay (declared, EXT-X-SESSION-KEY)"), ("halfopen.m3u8", "encrypted", "declared", "start of the file arrived"), ("picture.m3u8", "encrypted", "confirmed", "verified, a readable container came out"), ("late.m3u8", "encrypted", "confirmed", "verified, audio came out"),
+        ("multi.m3u8", "drm", "confirmed", "DRM (confirmed)"), ("fairplay.m3u8", "drm", "declared", "Apple FairPlay (declared, EXT-X-KEY)"), ("unknown.m3u8", "unidentified", "declared", "Protected, kind not known (declared)"),
+        ("untrue.m3u8", "clear", "confirmed", "Not encrypted (confirmed)"), ("manifest.mpd", "drm", "declared", "DASH manifest"), ("members?exp=1798040000&sig=FIXTURESIGNATURE", "unchecked", "unavailable", "Bearer, a login is required")]:
+    address = "https://key.example/" + case
+    web, mine = s.run("stream", address)[1], cli_json("stream", address, *replay("protected"))[1]
+    p = mine["stream"]["protection"]
+    check(f"protection {case}", (p["class"], p["confidence"]) == (kind, sure), p)
+    check(f"parity protection {case}", steady(web) == steady(mine), "documents differ")
+    for f in ("text", "md", "csv", "json"):
+        out = cli("stream", address, *replay("protected"), "--format", f, *(["-v", "-v"] if f == "text" else []))[1]
+        check(f"protection {case} as {f} shows no secret", not any(x in out for x in ("FIXTURE", "fixture-key", "666978747572652d", "46495854555245", "RklYVF")), out)
+        plain = out.replace("\\", "")
+        check(f"protection {case} as {f}", (words in plain) if f in ("text", "md") else (kind in out and sure in out) if f == "json" else (f",{kind},{sure}," in out or words in out), out)
+s.close()
 
 s = Service("--data-dir", data_dir, "--cache-file", cache, *replay("song"))
 st, h, page = s.raw("GET", "/")

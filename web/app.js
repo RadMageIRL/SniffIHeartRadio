@@ -31,7 +31,7 @@ async function api(path, method = 'GET', data) {
 
 const KINDS = {
   metadata: ['Now playing', 'Compares every source that says what is on air and ranks the answers.', ['id3', 'all_endpoints']],
-  stream: ['Stream', 'Follows redirects, then reads the playlist, segments, and ICY or ID3 metadata.', ['id3']],
+  stream: ['Stream', 'Follows redirects, then reads the playlist, segments, audio format, and ICY or ID3 metadata.', ['id3']],
   latency: ['Latency', 'Times repeated requests and checks that the live edge keeps moving.', ['samples', 'interval', 'compare']],
   handshake: ['Handshake', 'Shows each redirect between the address and the stream.', ['player_params']],
   monitor: ['Monitor', 'Watches the station and lists each change until you stop it.', ['interval', 'duration']],
@@ -39,7 +39,7 @@ const KINDS = {
   report: ['Full report', 'Runs the now-playing, stream and latency checks together.', ['id3', 'samples']],
 };
 const OPTIONS = {
-  id3: ['Read ID3 tags from the newest segment', 'checkbox', true],
+  id3: ['Read the newest segment (ID3 tags and audio format)', 'checkbox', true],
   all_endpoints: ['Also try alternate API addresses', 'checkbox', false],
   player_params: ['Also send web player parameters with random ids', 'checkbox', false],
   samples: ['Samples', 'number', 5, 1, 30],
@@ -180,17 +180,58 @@ function stationView(s, id) {
     ['Website', s.website], ['Stream', el('span', { class: 'mono' }, s.stream_url)], ['Problem', s.error ? s.error.message : '']]),
   s.id_confirmed && id && !lacks('cache') ? el('p', { class: 'bar below' }, save, out) : null);
 }
+const FORMAT_RESULT = { match: ['ok', 'Confirmed match'], mismatch: ['error', 'Confirmed mismatch'], unverified: ['heuristic', 'Declared but not verified'],
+  insufficient: ['unavailable', 'Insufficient evidence'], unsupported: ['unavailable', 'Inspection not supported'], undeclared: ['no_data', 'Identified, no format declared'] };
+const FORMAT_VERDICT = { match: 'match', mismatch: 'mismatch', unverified: 'not verified' };
+function audioView(a) {
+  const f = a.detected, t = a.track, [look, words] = FORMAT_RESULT[a.result] || ['unavailable', a.result];
+  return section('Audio format',
+    el('p', { class: 'now-meta' }, badge(look, words + (a.mismatched.length ? ': ' + a.mismatched.join(', ').replace('_', ' ') : '')),
+      a.format ? el('span', {}, a.format + (f.profile ? ', ' + f.profile : '') + (f.confidence === 'confirmed' ? '' : ' (audio not confirmed)')) : null),
+    a.conflicts.map((c) => el('p', { class: c.hint ? 'quiet' : 'error' }, c.message)), a.note ? el('p', { class: 'quiet' }, a.note) : null,
+    facts([['Video', f.video ? 'Yes' : ''], ['Audio track', t && ['Separate playlist', t.name, t.language].filter(Boolean).join(', ')],
+      ['Sample rate', f.sample_rate && f.sample_rate + (f.core_only ? ' Hz (AAC core)' : ' Hz')], ['Channels', f.channels && String(f.channels)], ['Bitrate in the frames', f.header_kbps && f.header_kbps + ' kbps'],
+      ['Bitrate measured', f.measured_kbps && f.measured_kbps + ' kbps over ' + f.measured_seconds + ' s of audio'], ['Bitrate declared', a.declared_kbps && a.declared_kbps + ' kbps'],
+      ['Evidence', f.evidence], ['Encryption', a.encrypted], ...a.inferred.map((i) => ['Inferred', i.value + ', because ' + i.basis])]),
+    a.declared.length ? table(['Declared by', 'Value', 'Means', 'Checked against the data'], a.declared.map((d) => [d.label + (d.kind === 'hint' ? ' (hint)' : ''), d.value, d.means, FORMAT_VERDICT[d.verdict] || 'names no format'])) : null,
+    a.headers_hidden ? el('p', { class: 'quiet' }, 'A browser hides some headers from web pages, so a declaration can be missing here.') : null);
+}
+const PROTECTION = { clear: ['ok', 'Not encrypted'], encrypted: ['heuristic', 'Ordinary encryption'], drm: ['error', 'DRM'], unidentified: ['heuristic', 'Protected, kind not known'],
+  unchecked: ['unavailable', 'Not checked'], not_signaled: ['unavailable', 'No sign of protection, which is not proof'] };
+const KEY_SERVER = { not_applicable: '', not_checked: 'Not checked', accessible: 'Answers without a login', authorization_required: 'Asks for a login', refused: 'Refused', unreachable: 'Unreachable',
+  browser_blocked: 'Blocked by the browser', unusable: 'Answers, but not with a key' };
+const IV = { explicit: 'Stated in the playlist', derived: 'Taken from the segment number', in_container: 'Inside the media data', not_stated: 'Not stated', invalid: 'Stated, but not usable' };
+const INSPECTION = { clear: 'Possible, the data is readable', decrypted: 'Possible after decryption', container_only: 'Decryption works, but no audio was in the part that was read', headers_only: 'Only headers and labels are readable', none: 'Not possible' };
+function protectionView(p) {
+  const [look, words] = PROTECTION[p.class] || ['unavailable', p.class], e = p.key_endpoint, d = p.decryption, g = p.segments, listed = ' in the listed segments';
+  return section('Protection',
+    el('p', { class: 'now-meta' }, badge(look, words), p.confidence === 'unavailable' ? null : el('span', { class: 'quiet' }, p.confidence)), el('p', { class: 'quiet' }, p.note),
+    p.browser_blocked ? el('p', { class: 'quiet' }, 'The native program is not limited this way.') : null,
+    facts([['Method', p.methods.join(', ')], ['Common Encryption scheme', p.scheme], ...p.systems.map((s) => ['Key system', s.name + ' (' + s.confidence + ', ' + s.via.join(', ') + ')']),
+      ...p.keys.flatMap((k) => [['Key format', k.format + (k.format_stated ? '' : ' (default, not stated)') + (k.versions ? ', version ' + k.versions : '')], ['Key address', k.address && el('span', { class: 'mono' }, k.address)]]),
+      ['Initialization vector', IV[p.iv]], ['Key server', (KEY_SERVER[e.state] ?? e.state) + (e.status ? ' (HTTP ' + e.status + ')' : '')], ['Key note', e.note],
+      ['Decryption', d.attempted ? (!d.verified ? 'Tried, no known audio came out' : d.iv_fits === false ? 'Verified, but the start of the segment is damaged, so the initialization vector may not fit' : p.inspection.how === 'container_only' ? 'Verified, a readable container came out' : 'Verified, audio came out') : ''],
+      ...(g.rotating === null ? [] : [['Segments marked encrypted', g.encrypted + ' of ' + (g.encrypted + g.clear) + ' listed'], ['Key rotation', g.rotating ? g.distinct_keys + ' keys, ' + g.key_changes + ' changes' + listed : 'None' + listed],
+        ['Encryption changes', (g.encryption_changes || 'None') + listed]]),
+      ['Audio inspection', INSPECTION[p.inspection.how]],
+      ...p.authorization.map((a) => ['HTTP authorization', a.where + ': HTTP ' + a.status + (a.scheme ? ', ' + a.scheme : '') + (a.required ? ', a login is required' : ', refused without a stated reason')]),
+      ...p.tokens.map((t) => ['Token in the address', t.where + ': ' + t.parameters.join(', ') + (t.lifetime_s ? ', valid for ' + t.lifetime_s + ' s' : '') + (t.expires_at ? ', until ' + time(t.expires_at) : '') + '. A token is access control, not DRM.'])]),
+    p.evidence.length ? table(['Evidence', 'Source', 'Details'], p.evidence.map((x) => [x.kind, x.source, x.text])) : null,
+    p.headers_hidden && !p.browser_blocked ? el('p', { class: 'quiet' }, 'A browser hides some headers from web pages.') : null);
+}
 function streamView(s) {
   const out = [section('Stream', facts([
     ['Type', { hls: 'HLS', icy: 'Shoutcast or Icecast', audio: 'Plain audio', unknown: 'Not recognized' }[s.kind] || s.kind],
     ['Address', el('span', { class: 'mono' }, s.url)], ['Final address', s.final_url !== s.url ? el('span', { class: 'mono' }, s.final_url) : ''],
-    ['Content type', s.content_type], ['ICY name', s.icy && s.icy.name], ['Genre', s.icy && s.icy.genre], ['Bitrate', s.icy && s.icy.bitrate && s.icy.bitrate + ' kbps'],
-    ['StreamTitle', s.icy && s.icy.stream_title], ['ICY metadata', s.icy ? (s.icy.metaint ? s.icy.blocks + ' blocks read, one every ' + s.icy.metaint + ' bytes' : backend.api ? 'Not offered, or hidden from web pages' : 'Not offered') : '']]))];
+    ['Content type', s.content_type], ['ICY name', s.icy && s.icy.name], ['Genre', s.icy && s.icy.genre], ['Declared bitrate', s.icy && s.icy.bitrate && s.icy.bitrate + ' kbps'],
+    ['StreamTitle', s.icy && s.icy.stream_title], ['Title encoding', s.icy && s.icy.encoding], ['ICY metadata', s.icy ? (s.icy.metaint ? s.icy.blocks + ' blocks read, one every ' + s.icy.metaint + ' bytes' : backend.api ? 'Not offered, or hidden from web pages' : 'Not offered') : '']]))];
+  if (s.audio) out.push(audioView(s.audio));
+  if (s.protection) out.push(protectionView(s.protection));
   if (s.media) {
     const m = s.media, last = m.segments.slice(-12);
     out.push(section('Playlist, newest segment last',
       el('div', { class: 'strip' }, last.map((x) => el('div', { class: 'seg ' + x.class }, el('b', {}, { song: 'Song', ad: 'Ad', promo: 'Promo', boundary: 'Boundary', unknown: 'Untagged' }[x.class]),
-        el('span', {}, [x.artist, x.artist === x.title ? '' : x.title].filter(Boolean).join(' - ')), el('span', { class: 'mono' }, '#' + (x.file_number >= 0 ? x.file_number : x.sequence) + ', ' + x.duration + ' s')))),
+        el('span', {}, [x.artist, x.artist === x.title ? '' : x.title].filter(Boolean).join(' - ')), el('span', { class: 'mono' }, '#' + (x.file_number >= 0 ? x.file_number : x.sequence) + ', ' + x.duration + ' s' + (x.encryption ? ', ' + x.encryption : ''))))),
     ), facts([['Playback', m.live ? 'Live' : 'Ended'], ['Target duration', m.target_duration >= 0 ? m.target_duration + ' s' : 'Missing'], ['Media sequence', m.media_sequence >= 0 ? String(m.media_sequence) : 'Missing'],
       ['Segments listed', String(m.segment_count)], ['Codecs', s.master && s.master.variants.map((v) => v.codecs + (v.bandwidth ? ' at ' + Math.round(v.bandwidth / 1000) + ' kbps' : '')).join(', ')]]));
   }

@@ -43,7 +43,7 @@ try {
   check('song shown', (await text('.now .big')) === 'Trans-Siberian Orchestra - Christmas Canon', await text('.now .big'));
   check('confidence shown', (await text('.now .badge')) === 'Confirmed');
   check('station name', (await text('#result')).includes('92.5 The Breeze'));
-  check('no raw objects', !/\[object|\bnull\b|undefined|NaN/.test(await text('body')));
+  check('no raw objects', !/\[object|\bfalse\b|\bnull\b|undefined|NaN/.test(await text('body')));
   check('no overflow at 1280', !(await overflow()));
   await js("[...document.querySelectorAll('.requests > details')].find(d=>d.innerText.includes('application')||d.innerText.toLowerCase().includes('current track')).open=true");
   check('formatted body', await until("(document.querySelector('.requests pre')||{}).textContent?.includes('\\n  ')"));
@@ -79,6 +79,28 @@ try {
   check('monitor stops', await until("document.querySelector('#result .exports') && document.getElementById('status').hidden"));
   check('history lists runs', (await js("document.querySelectorAll('#history li').length")) === 4, String(await js("document.querySelectorAll('#history li').length")));
 
+  const apart = await serve('separate');
+  await open(apart);
+  for (const [name, words] of [['good', 'Confirmed match'], ['wrong', 'Confirmed mismatch: format'], ['missing', 'Declared but not verified']]) {
+    await run('stream', `https://video.example/${name}.m3u8`);
+    const t = await text('#result');
+    check('separate audio track: ' + name, t.includes(words) && t.includes('Separate playlist, English, en') && (name !== 'missing' || !t.includes('Confirmed')), t);
+    check('format section is clean: ' + name, !/\bnull|\bfalse\b|undefined|NaN|\[object/.test(t), t);
+    if (name === 'wrong') { await shot('format-mismatch'); await size(390, 844, true); check('format section fits a phone', !(await overflow())); await size(1280, 900); }
+  }
+
+  const lock = await serve('protected');
+  await open(lock);
+  for (const [name, words] of [['open.m3u8', ['Ordinary encryption', 'Verified, audio came out', 'keys/open.key?REDACTED']], ['login.m3u8', ['Asks for a login (HTTP 401)', 'not DRM by itself']], ['multi.m3u8', ['DRM', 'Google Widevine (confirmed', 'Microsoft PlayReady']],
+    ['picture.m3u8', ['Verified, a readable container came out', 'no audio was in the part']], ['rotating.m3u8', ['2 keys, 1 changes', '3 of 4 listed']], ['untrue.m3u8', ['Not encrypted']], ['manifest.mpd', ['DRM', 'DASH manifest']]]) {
+    await run('stream', 'https://key.example/' + name);
+    const t = await text('#result');
+    check('protection: ' + name, words.every((w) => t.includes(w)), t);
+    check('protection is clean: ' + name, !/\bnull|\bfalse\b|undefined|NaN|\[object|FIXTURE/.test(t), t);
+    if (name === 'multi.m3u8') { await shot('protection-drm'); await size(390, 844, true); check('protection fits a phone', !(await overflow())); await size(1280, 900); }
+    if (name === 'open.m3u8') await shot('protection-ordinary');
+  }
+
   const brk = await serve('break');
   await theme('dark');
   await open(brk);
@@ -102,7 +124,7 @@ try {
   check('blocked address shown', /private|local|blocked/i.test(await text('#result .error')), await text('#result'));
   check('no page errors', problems.length === 0, problems.join(' | '));
 } catch (e) { failures++; console.log('FAIL ' + e.stack); }
-close();
+await close();
 for (const c of children) c.kill();
 console.log(failures ? `${failures} of ${checks} UI checks failed` : `${checks} UI checks passed`);
 process.exit(failures ? 1 : 0);

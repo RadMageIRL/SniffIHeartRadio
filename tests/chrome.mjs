@@ -40,6 +40,8 @@ export async function launch(profile, shots, flags = []) {
     const r = await cdp('Page.captureScreenshot', { format: 'png', captureBeyondViewport: full, ...(full ? { clip: { x: 0, y: 0, width: w, height: h, scale: 1 } } : {}) });
     writeFileSync(join(shots, name + '.png'), Buffer.from(r.result.data, 'base64'));
   }
+  // On Windows the started process can be a launcher, so killing it would leave the browser running.
+  const close = async () => { await Promise.race([cdp('Browser.close'), new Promise((r) => { ws.onclose = r; }), sleep(3000)]); chrome.kill(); };
   await cdp('Page.enable'); await cdp('Runtime.enable'); await cdp('Log.enable');
-  return { js, until, size, theme, shot, problems, sleep, cdp, close: () => { ws.close(); chrome.kill(); } };
+  return { js, until, size, theme, shot, problems, sleep, cdp, close };
 }

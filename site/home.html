@@ -1,7 +1,7 @@
 <div class="home">
 <section class="lead">
   <h1>What is this radio stream really telling its listeners?</h1>
-  <p>I built SniffIHeartRadio to answer that. Give it an iHeart station, or any HLS, Shoutcast or Icecast address. It shows where the stream leads, what is playing according to each source, how fast the server answers, and how far each answer can be trusted.</p>
+  <p>I built SniffIHeartRadio to answer that. Give it an iHeart station, or any HLS, Shoutcast or Icecast address. It shows where the stream leads, what is playing according to each source, which audio format it really carries, whether it is protected, how fast the server answers, and how far each answer can be trusted.</p>
   <p class="bar"><a class="button main" href="app/">Open the browser edition</a><a class="button" href="#download">Download the program</a></p>
   <p class="quiet">It is a diagnostic tool. It does not play, record or store audio.</p>
 </section>
@@ -14,6 +14,12 @@
     <div><h3>Program</h3><p>For Windows and Linux. It also reads stations that refuse web pages or use plain http, shows each redirect, measures DNS, connection and TLS times, and works from scripts.</p></div>
   </div>
   <p><a href="guide/#browser-edition">Compare them in detail</a></p>
+</section>
+
+<section>
+  <h2>Declared or real</h2>
+  <p>A server can announce one format and send another. The format check reads the data and tells a confirmed match from a mere claim. The protection check tells ordinary encryption, DRM and logins apart and shows the evidence. It recognizes DRM and does not circumvent it.</p>
+  <p><a href="guide/#audio-format">How to read the results</a></p>
 </section>
 
 <section id="download">
@@ -39,6 +45,6 @@ SniffIHeartRadio report 4366 --output report.md</code></pre>
   <h2>As a web interface on your computer</h2>
 <pre tabindex="0"><code>SniffIHeartRadio serve</code></pre>
   <p>Open the address it prints. You get the same page as the browser edition, with everything the program can do. It listens on your computer only. <a href="guide/#web-interface">More about the web interface</a></p>
-  <img class="shot" src="images/latency.png" width="1280" loading="lazy" alt="Latency results: five first byte times between 55 and 70 milliseconds, and a live edge that keeps moving">
+  <img class="shot" src="images/latency.png" width="1280" loading="lazy" alt="Latency results: five first byte times between 52 and 86 milliseconds, and a live edge that keeps moving">
 </section>
 </div>

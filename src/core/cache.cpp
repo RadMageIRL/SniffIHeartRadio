@@ -41,8 +41,9 @@ Error StationCache::put(long long id, const std::string& name, const std::string
     const FileLock lock(path_);
     if (!lock.held()) return {ErrorCode::Io, "The station cache is locked by another program."};
     Error e = load();
-    // RE-MOCT rewrites the file in place, so a damaged read may only be a write in progress.
-    for (int i = 0; i < 5 && e.code == ErrorCode::ParseError; ++i) {
+    // RE-MOCT up to 1.6.3 rewrites the file in place, so a damaged read may only be a write in progress.
+    // On Windows a read also fails while another program has the file for itself.
+    for (int i = 0; i < 8 && (e.code == ErrorCode::ParseError || e.code == ErrorCode::Io); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(60));
         e = load();
     }

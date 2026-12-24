@@ -77,6 +77,87 @@ Block sourcesBlock(const json& list) {
     }
     return b;
 }
+Block audioBlock(const json& a) {
+    Block b{"Audio format", {}, {"Declared by", "Value", "Means", "Checked against the data"}, {}};
+    static const std::vector<std::pair<const char*, const char*>> results = {{"match", "Confirmed match"}, {"mismatch", "Confirmed mismatch"}, {"unverified", "Declared but not verified"},
+        {"insufficient", "Insufficient evidence"}, {"unsupported", "Inspection not supported"}, {"undeclared", "Identified from the data, no format was declared"}};
+    static const std::vector<std::pair<const char*, const char*>> verdicts = {{"match", "match"}, {"mismatch", "mismatch"}, {"unverified", "not verified"}};
+    const auto word = [](const auto& list, const std::string& key) -> std::string { for (const auto& [k, v] : list) if (key == k) return v; return key; };
+    const json& f = at(a, "detected");
+    std::string fields;
+    for (const auto& m : at(a, "mismatched")) fields += (fields.empty() ? ": " : ", ") + word(std::vector<std::pair<const char*, const char*>>{{"sample_rate", "sample rate"}}, str(m));
+    b.fact("Result", word(results, str(a, "result")) + fields);
+    b.fact("Detected", str(a, "format").empty() ? "" : str(a, "format") + (str(f, "profile").empty() ? "" : ", " + str(f, "profile")) + (str(f, "confidence") == "confirmed" ? "" : " (audio not confirmed)"));
+    b.fact("Video", at(f, "video") == true ? "yes" : "");
+    if (const json& t = at(a, "track"); t.is_object()) b.fact("Audio track", "separate playlist" + (str(t, "name").empty() ? "" : ", " + str(t, "name")) + (str(t, "language").empty() ? "" : ", " + str(t, "language")));
+    b.fact("Sample rate", at(f, "sample_rate").is_number() ? str(f, "sample_rate") + (at(f, "core_only") == true ? " Hz (AAC core)" : " Hz") : "");
+    b.fact("Channels", str(f, "channels"));
+    b.fact("Bitrate in the frames", at(f, "header_kbps").is_number() ? str(f, "header_kbps") + " kbps" : "");
+    b.fact("Bitrate measured", at(f, "measured_kbps").is_number() ? str(f, "measured_kbps") + " kbps over " + str(f, "measured_seconds") + " s of audio" : "");
+    b.fact("Bitrate declared", at(a, "declared_kbps").is_number() ? str(a, "declared_kbps") + " kbps" : "");
+    b.fact("Evidence", str(f, "evidence"));
+    b.fact("Encryption", str(a, "encrypted"));
+    for (const auto& i : at(a, "inferred")) b.fact("Inferred", str(i, "value") + ", because " + str(i, "basis"));
+    for (const auto& c : at(a, "conflicts")) b.fact(at(c, "hint") == true ? "Misleading address" : "Mismatch", str(c, "message"));
+    b.fact("Note", str(a, "note"));
+    b.fact("Limit", at(a, "headers_hidden") == true ? "A browser hides some headers from web pages, so a declaration can be missing here." : "");
+    for (const auto& d : at(a, "declared"))
+        b.rows.push_back({str(d, "label") + (str(d, "kind") == "hint" ? " (hint)" : ""), str(d, "value"), str(d, "means"), at(d, "verdict").is_null() ? "names no format" : word(verdicts, str(d, "verdict"))});
+    return b;
+}
+std::string word(const std::vector<std::pair<const char*, const char*>>& list, const std::string& key) {
+    for (const auto& [k, v] : list) if (key == k) return v;
+    return key;
+}
+std::string join(const json& list) {
+    std::string s;
+    if (list.is_array()) for (const auto& v : list) s += (s.empty() ? "" : ", ") + str(v);
+    return s;
+}
+std::string protectionName(const json& p) {
+    return word({{"clear", "Not encrypted"}, {"encrypted", "Ordinary encryption"}, {"drm", "DRM"}, {"unidentified", "Protected, kind not known"}, {"unchecked", "Not checked"},
+                 {"not_signaled", "No sign of protection, which is not proof"}}, str(p, "class"));
+}
+std::string systemNames(const json& p) {
+    std::string s;
+    for (const auto& x : at(p, "systems")) s += (s.empty() ? "" : ", ") + str(x, "name") + " (" + str(x, "confidence") + ", " + join(at(x, "via")) + ")";
+    return s;
+}
+std::string endpointName(const json& p) {
+    return word({{"not_applicable", ""}, {"not_checked", "not checked"}, {"accessible", "answers without a login"}, {"authorization_required", "asks for a login"}, {"browser_blocked", "blocked by the browser"},
+                 {"unusable", "answers, but not with a key"}}, str(at(p, "key_endpoint"), "state"));
+}
+Block protectionBlock(const json& p) {
+    Block b{"Protection", {}, {"Evidence", "Source", "Details"}, {}};
+    b.fact("Result", protectionName(p) + (str(p, "confidence") == "unavailable" ? "" : " (" + str(p, "confidence") + ")"));
+    b.fact("Explanation", str(p, "note"));
+    b.fact("Method", join(at(p, "methods")));
+    b.fact("Common Encryption scheme", str(p, "scheme"));
+    b.fact("Key system", systemNames(p));
+    for (const auto& k : at(p, "keys")) {
+        b.fact("Key format", str(k, "format") + (at(k, "format_stated") == true ? "" : " (default, not stated)") + (at(k, "versions").is_null() ? "" : ", version " + str(k, "versions")));
+        b.fact("Key address", str(k, "address"));
+    }
+    b.fact("Initialization vector", word({{"explicit", "stated in the playlist"}, {"derived", "taken from the segment number"}, {"in_container", "inside the media data"}, {"not_stated", "not stated"}, {"invalid", "stated, but not usable"}}, str(p, "iv")));
+    const json& e = at(p, "key_endpoint");
+    b.fact("Key server", endpointName(p) + (at(e, "status").is_null() ? "" : " (HTTP " + str(e, "status") + ")"));
+    b.fact("Key note", str(e, "note"));
+    const json& d = at(p, "decryption");
+    b.fact("Decryption", at(d, "attempted") != true ? "" : at(d, "verified") != true ? "tried, no known audio came out" : at(d, "iv_fits") == false ? "verified, but the start of the segment is damaged, so the initialization vector may not fit" : str(at(p, "inspection"), "how") == "container_only" ? "verified, a readable container came out" : "verified, audio came out");
+    const json& g = at(p, "segments");
+    if (at(g, "rotating").is_boolean()) {
+        b.fact("Segments marked encrypted", str(g, "encrypted") + " of " + std::to_string(at(g, "encrypted").get<long long>() + at(g, "clear").get<long long>()) + " listed");
+        b.fact("Key rotation", at(g, "rotating") == true ? str(g, "distinct_keys") + " keys, " + str(g, "key_changes") + " changes in the listed segments" : "none in the listed segments");
+        b.fact("Encryption changes", at(g, "encryption_changes") == 0 ? "none in the listed segments" : str(g, "encryption_changes") + " in the listed segments");
+    }
+    b.fact("Audio inspection", word({{"clear", "possible, the data is readable"}, {"decrypted", "possible after decryption"}, {"container_only", "decryption works, but no audio was in the part that was read"}, {"headers_only", "only headers and labels are readable"}, {"none", "not possible"}}, str(at(p, "inspection"), "how")));
+    for (const auto& a : at(p, "authorization")) b.fact("HTTP authorization", str(a, "where") + ": HTTP " + str(a, "status") + (at(a, "scheme").is_null() ? "" : ", " + str(a, "scheme")) + (at(a, "required") == true ? ", a login is required" : ", refused without a stated reason"));
+    for (const auto& t : at(p, "tokens"))
+        b.fact("Token in the address", str(t, "where") + ": " + join(at(t, "parameters")) + (at(t, "lifetime_s").is_null() ? "" : ", valid for " + str(t, "lifetime_s") + " s") + (at(t, "expires_at").is_null() ? "" : ", until " + str(t, "expires_at")) + ". A token is access control, not DRM.");
+    b.fact("Limit", at(p, "browser_blocked") == true ? "The browser refused a request. This says nothing about the stream." : at(p, "headers_hidden") == true ? "A browser hides some headers from web pages." : "");
+    for (const auto& x : at(p, "evidence")) b.rows.push_back({str(x, "kind"), str(x, "source"), str(x, "text")});
+    return b;
+}
 void streamBlocks(const json& s, std::vector<Block>& out) {
     Block b{"Stream", {}, {}, {}};
     b.fact("Type", str(s, "kind"));
@@ -86,9 +167,10 @@ void streamBlocks(const json& s, std::vector<Block>& out) {
     if (const json& i = at(s, "icy"); i.is_object()) {
         b.fact("ICY name", str(i, "name"));
         b.fact("ICY genre", str(i, "genre"));
-        b.fact("Bitrate", str(i, "bitrate"));
+        b.fact("Declared bitrate", str(i, "bitrate"));
         b.fact("Metadata interval", str(i, "metaint"));
         b.fact("StreamTitle", str(i, "stream_title"));
+        b.fact("Title encoding", str(i, "encoding"));
     }
     if (const json& g = at(s, "segment"); g.is_object()) {
         b.fact("Segment container", str(g, "container"));
@@ -97,14 +179,16 @@ void streamBlocks(const json& s, std::vector<Block>& out) {
         b.fact("Segment error", err(at(g, "error")));
     }
     out.push_back(b);
+    if (at(s, "audio").is_object()) out.push_back(audioBlock(at(s, "audio")));
+    if (at(s, "protection").is_object()) out.push_back(protectionBlock(at(s, "protection")));
     if (const json& m = at(s, "media"); m.is_object()) {
-        Block p{"Media playlist", {}, {"Sequence", "Class", "Seconds", "Artist", "Title", "Spot id"}, {}};
+        Block p{"Media playlist", {}, {"Sequence", "Class", "Seconds", "Artist", "Title", "Spot id", "Encryption"}, {}};
         p.fact("Live", str(m, "live"));
         p.fact("Target duration", known(m, "target_duration", " s"));
         p.fact("Media sequence", known(m, "media_sequence"));
         p.fact("Segments", str(m, "segment_count"));
         for (const auto& x : at(m, "segments"))
-            p.rows.push_back({known(x, "sequence"), str(x, "class"), str(x, "duration"), str(x, "artist"), str(x, "title"), str(at(x, "attributes"), "spotInstanceId")});
+            p.rows.push_back({known(x, "sequence"), str(x, "class"), str(x, "duration"), str(x, "artist"), str(x, "title"), str(at(x, "attributes"), "spotInstanceId"), at(x, "encryption").is_null() ? "none" : str(x, "encryption")});
         out.push_back(p);
     }
 }
@@ -313,12 +397,22 @@ std::string renderCsv(const json& d) {
         o << "\r\n";
     };
     const auto all = blocks(d, false);
+    // A table has no room for facts about the whole stream, so they repeat at the end of every row.
+    std::vector<std::string> names, values;
+    if (const json& s = at(d, "stream"); s.is_object() && (at(s, "protection").is_object() || at(s, "audio").is_object())) {
+        const json &p = at(s, "protection"), &a = at(s, "audio");
+        names = {"Stream format", "Format result", "Protection", "Protection confidence", "Key systems", "Key server", "Audio inspection"};
+        std::string systems;
+        for (const auto& x : at(p, "systems")) systems += (systems.empty() ? "" : "; ") + str(x, "name");
+        values = {str(a, "format"), str(a, "result"), str(p, "class"), str(p, "confidence"), systems, str(at(p, "key_endpoint"), "state"), str(at(p, "inspection"), "how")};
+    }
+    const auto with = [](std::vector<std::string> r, const std::vector<std::string>& more) { r.insert(r.end(), more.begin(), more.end()); return r; };
     for (const auto& [k, h] : main)
         if (str(d, "kind") == k)
             for (const auto& b : all)
                 if (b.heading == h && !b.rows.empty()) {
-                    row(b.columns);
-                    for (const auto& r : b.rows) row(r);
+                    row(with(b.columns, names));
+                    for (const auto& r : b.rows) row(with(r, values));
                     return o.str();
                 }
     if (str(d, "kind") == "handshake" && at(d, "chains").is_array()) {

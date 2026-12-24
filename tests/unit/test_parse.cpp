@@ -181,3 +181,30 @@ TEST("simple playlists give their first entry") {
     EQ(firstPlaylistEntry("#comment\nhttp://h.example/b\n"), "http://h.example/b");
     EQ(firstPlaylistEntry("[playlist]\nTitle1=x\n"), "");
 }
+TEST("iHeart fields inside a title are read as fields") {
+    Tagged t = readTagged("text=\"Spot Block End\" amgTrackId=\"9876543\"", " ", "length=\"00:00:00\"");  // seen live on 1165
+    CHECK(t.fields); EQ(t.item.title, "Spot Block End"); EQ(std::string(segmentClassName(t.item.cls)), "boundary");
+    t = readTagged("Animal", "KATSEYE", "song_spot=\"F\" length=\"00:02:45\" spotInstanceId=\"9d8be41f-1a7a-4049-b767-b5f4bcac869f\"");
+    CHECK(t.fields); EQ(std::string(segmentClassName(t.item.cls)), "song");
+    CHECK(!readTagged("Song", "Band", "").fields); CHECK(!readTaggedIcy("Band - Song").fields); CHECK(!readTaggedIcy("Band- text=\"x\"").fields);
+    const Playlist p = parsePlaylist("#EXTM3U\n#EXTINF:9,title=\"text=\\\"Spot Block End\\\" amgTrackId=\\\"9876543\\\"\",artist=\" \",url=\"length=\\\"00:00:00\\\"\"\nx.aac\n");
+    EQ(p.segments[0].title, "Spot Block End"); EQ(std::string(segmentClassName(p.segments[0].cls)), "boundary");
+}
+TEST("M or F without an artist is not a song") {  // seen live on 4257 and 1481
+    const Playlist p = parsePlaylist("#EXTM3U\n#EXTINF:9,title=\"TikTok Radio State Farm Promo\",artist=\" \",url=\"song_spot=\\\"F\\\" length=\\\"00:00:30\\\" spotInstanceId=\\\"9d8be41f-1a7a-4049-b767-b5f4bcac869f\\\"\"\nx.aac\n");
+    EQ(std::string(segmentClassName(p.segments[0].cls)), "unknown");
+    EQ(std::string(segmentClassName(readTagged("", " ", "song_spot=\"M\" length=\"00:00:00\" spotInstanceId=\"-1\"").item.cls)), "boundary");
+}
+TEST("track entries with a wrong type are marked") {
+    json j = json::parse(R"({"artist":null,"title":"T","startTime":1,"endTime":2})");
+    CHECK(parseTrack(j)->odd); j["artist"] = "A"; CHECK(!parseTrack(j)->odd); j["title"] = 5; CHECK(parseTrack(j)->odd); j.erase("title"); CHECK(!parseTrack(j)->odd);
+}
+TEST("byte ranges follow each other") {
+    const Playlist p = parsePlaylist("#EXTM3U\n#EXTINF:1,\n#EXT-X-BYTERANGE:100@50\na\n#EXTINF:1,\n#EXT-X-BYTERANGE:70\na\n#EXTINF:1,\n#EXT-X-BYTERANGE:9\nb\n#EXTINF:1,\nc\n#EXTINF:1,\n#EXT-X-BYTERANGE:x@y\nd\n");
+    EQ(p.segments[0].range_from, 50); EQ(p.segments[0].range_length, 100); EQ(p.segments[1].range_from, 150); EQ(p.segments[1].range_length, 70); EQ(p.segments[2].range_from, 0); EQ(p.segments[3].range_length, 0); EQ(p.segments[4].range_from, 0); EQ(p.warnings.size(), 2u);
+    const Playlist m = parsePlaylist("#EXTM3U\n#EXT-X-MAP:URI=\"i\",BYTERANGE=\"700@40\"\n#EXTINF:1,\na\n#EXT-X-MAP:URI=\"i\"\n#EXTINF:1,\nb\n");
+    EQ(m.segments[0].map_from, 40); EQ(m.segments[0].map_length, 700); EQ(m.segments[1].map_length, 0);
+    const Playlist big = parsePlaylist("#EXTM3U\n#EXTINF:1,\n#EXT-X-BYTERANGE:999999999999999999\na\n"); EQ(big.segments[0].range_length, 0); EQ(big.warnings.size(), 1u);
+    std::string far = "#EXTM3U\n"; for (int i = 0; i < 12; ++i) far += "#EXTINF:1,\n#EXT-X-BYTERANGE:999999999999999999\na\n"; for (int i = 0; i < 12; ++i) far += "#EXTINF:1,\n#EXT-X-BYTERANGE:9007199254740992\nb\n";
+    for (const auto& s : parsePlaylist(far).segments) CHECK(s.range_from >= 0 && s.range_length >= 0 && s.range_from <= 1LL << 53);
+}

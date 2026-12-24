@@ -43,12 +43,13 @@ std::optional<StationInfo> parseStation(const json& j);
 struct Track {
     std::string title, artist, album, art_url, data_source;
     long long start = 0, end = 0;  // epoch seconds, 0 when unknown
+    bool odd = false;              // artist or title was null or not text
     std::string display() const;   // "Artist - Title"
 };
 std::optional<Track> parseTrack(const json& obj);  // requires an artist or a title
 struct History {
     bool shape_ok = false;
-    int entries = 0, unusable = 0;
+    int entries = 0, unusable = 0, odd = 0;
     std::vector<Track> tracks;
 };
 History parseHistory(const json& j);
@@ -70,25 +71,47 @@ std::optional<Track> findTrack(const json& j);
 enum class SegmentClass { Unknown, Song, Ad, Promo, Boundary };
 const char* segmentClassName(SegmentClass c);
 
+struct KeyTag { std::string method, uri, iv, format, versions; };  // EXT-X-KEY; an empty format means "identity"
+
 struct Segment {
     std::string uri, title, artist, program_time;
     std::vector<std::pair<std::string, std::string>> attrs;  // fields nested in the iHeart url attribute
     double duration = 0;
     long long sequence = -1, file_number = -1;
+    std::string map_uri;
+    long long map_from = 0, map_length = 0;  // BYTERANGE of EXT-X-MAP; length 0 means the whole file
+    std::string key_method;  // EXT-X-MAP and the first EXT-X-KEY in force, empty when there is none
+    long long range_from = 0, range_length = 0;  // EXT-X-BYTERANGE; length 0 means the whole file
+    std::vector<int> keys;            // every key in force, one for each key format, as places in Playlist::keys
     bool discontinuity = false;
     SegmentClass cls = SegmentClass::Unknown;
     std::string attr(const std::string& key) const;
 };
-struct Variant { std::string uri, codecs; long long bandwidth = 0; };
+// iHeart writes the same fields into playlists, ID3 tags and ICY titles. `text` holds the
+// attribute list; the title may itself be a list that starts with text="...".
+struct Tagged {
+    bool fields = false;  // false when these are plain texts without iHeart fields
+    Segment item;
+};
+Tagged readTagged(const std::string& title, const std::string& artist, const std::string& text);
+// Two forms occur: Artist - text="Title" song_spot="M" ...  and  title="Title",artist="Artist",url="song_spot="F" ..."
+Tagged readTaggedIcy(const std::string& stream_title);
+
+struct Variant { std::string uri, codecs, audio; long long bandwidth = 0; };  // audio: group of separate audio tracks
+struct AudioTrack { std::string group, name, language, uri; bool preset = false; };  // EXT-X-MEDIA; without uri the sound is in the variant
 struct Playlist {
     bool valid = false, master = false, ended = false;
     long long media_sequence = -1, target_duration = -1;
     long long segment_total = 0;    // segments listed; only the newest 5000 are kept
     std::vector<Variant> variants;
+    std::vector<AudioTrack> audio_tracks;
     std::vector<Segment> segments;
+    std::vector<KeyTag> keys, session_keys;  // EXT-X-KEY and EXT-X-SESSION-KEY
     std::vector<std::string> warnings;
 };
 Playlist parsePlaylist(std::string_view body);
+// The separate audio track that belongs to a variant, or null when its sound is in the variant itself.
+const AudioTrack* audioTrackFor(const Playlist& master, const Variant& v);
 long long trailingNumber(const std::string& uri);  // ".../178534035.aac?x" gives 178534035, else -1
 
 // ---- In-band metadata ------------------------------------------------------
@@ -106,6 +129,7 @@ Id3Info parseId3(std::string_view data);
 struct IcyInfo {
     int blocks = 0, empty_blocks = 0;
     std::string raw, stream_title, stream_url;
+    const char* encoding = "";  // of the last block with text: ascii, utf-8, damaged utf-8, or not utf-8
 };
 IcyInfo parseIcy(std::string_view body, std::size_t metaint);
 // Splits "Artist - Title". Free text, so the result is always a guess.

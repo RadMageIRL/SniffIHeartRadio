@@ -55,10 +55,14 @@ const native = (scenario, args) => {
 // What a browser cannot see is removed from both sides; everything else must match.
 const strip = (v) => {
   if (Array.isArray(v)) return v.map(strip);
+  if (typeof v === 'string') return v.replace(/(could not be read, so [^.]* was not checked\.) .*/, '$1');  // the reason after it is worded for each edition
   if (!v || typeof v !== 'object') return v;
   // A browser reports every connection problem the same way.
   if (['dns', 'connect', 'tls', 'network', 'browser_blocked'].includes(v.code)) return { code: 'unreachable' };
-  return Object.fromEntries(Object.entries(v).filter(([k]) => !['timings', 'redirects', 'tool', 'duration_ms', 'warnings', 'exchanges', 'first_byte', 'total', 'remote_ip', 'observed_s', 'at'].includes(k)).map(([k, x]) => [k, strip(x)]));
+  // The same goes for a segment without a recording. What a page says then is checked further down.
+  if (v.reason === 'browser_blocked' || v.reason === 'unreadable') v = { ...v, reason: 'unread', result: 'unread' };
+  if ('key_endpoint' in v) v = { ...v, browser_blocked: false, note: String(v.note).replace(/ ?The browser refused the request\. .*/, '') };
+  return Object.fromEntries(Object.entries(v).filter(([k]) => !['timings', 'redirects', 'tool', 'duration_ms', 'warnings', 'exchanges', 'first_byte', 'total', 'remote_ip', 'observed_s', 'at', 'headers_hidden'].includes(k)).map(([k, x]) => [k, strip(x)]));
 };
 const difference = (a, b, path = '') => {
   if (isDeepStrictEqual(a, b)) return '';
@@ -74,13 +78,15 @@ for (const [scenario, kind, target, options, args] of [
   ['break', 'metadata', '4366', {}, []], ['break', 'stream', '4366', {}, []],
   ['malformed', 'metadata', '4366', {}, []], ['malformed', 'station', '4366', {}, []], ['missing', 'metadata', '4366', {}, []], ['missing', 'station', '4366', {}, []],
   ['icy', 'stream', ICY, {}, []], ['icy', 'metadata', ICY, {}, []],
+  ...['good', 'wrong', 'missing'].map((x) => ['separate', 'stream', `https://video.example/${x}.m3u8`, {}, []]),
+  ...['open.m3u8', 'stated.m3u8', 'offset.m3u8', 'ranged.m3u8', 'late.m3u8', 'picture.m3u8', 'halfopen.m3u8', 'session.m3u8', 'boxed.m3u8', 'wrongkey.m3u8', 'login.m3u8', 'refused.m3u8', 'page.m3u8', 'untrue.m3u8', 'rotating.m3u8', 'sample.m3u8', 'fairplay.m3u8', 'multi.m3u8', 'unknown.m3u8', 'manifest.mpd'].map((x) => ['protected', 'stream', 'https://key.example/' + x, {}, []]),
 ]) {
   const name = scenario + ' ' + kind + ' ' + JSON.stringify(options);
   const { d } = await browser(scenario, { kind, target, options }, { secure: !target.startsWith('http:') });
   const a = strip(d), b = strip(native(scenario, [kind, target, ...args]));
   check(name + ' matches the program', isDeepStrictEqual(a, b), difference(a, b));
   check(name + ' names its edition', d.tool.edition === 'browser');
-  check(name + ' carries no token', !/rj-tok=(?!REDACTED)/.test(JSON.stringify(d)));
+  check(name + ' carries no token', !/rj-tok=(?!REDACTED)|FIXTURE(?!TOKEN|DIGITAL)|FIXTUREKEYTOKEN|666978747572652d|46495854555245|RklYVF/.test(JSON.stringify(d)));
 }
 
 // ---- What only a browser does -----------------------------------------------------
@@ -93,10 +99,12 @@ for (const [scenario, kind, target, options, args] of [
 }
 {
   const { d } = await browser('down', { kind: 'metadata', target: '4366' });
+  check('an unreadable stream is not a format match', d.stream.audio.result === 'unsupported' && d.stream.audio.reason === 'browser_blocked', d.stream.audio);
   check('an unreadable server is a browser limit', d.status === 'failed' && d.sources.every((s) => !s.error || s.error.code === 'browser_blocked'), d.error);
 }
 {
   const { d, asked } = await browser('song', { kind: 'stream', target: 'http://radio.example/live' });
+  check('and the format counts as not inspected', d.stream.audio.result === 'unsupported' && d.stream.audio.reason === 'browser_blocked' && !d.stream.audio.declared.length, d.stream.audio);
   check('plain http is refused without a request', d.error?.code === 'browser_blocked' && asked.length === 0, d.error);
 }
 {
@@ -134,6 +142,26 @@ for (const at of [3, 4]) {  // stopped while a request runs, not between two of 
   check('the first byte time covers one request', t.first_byte_ms >= 50 && t.first_byte_ms < 110 && t.total_ms >= t.first_byte_ms, t);
   check('header text keeps its accents', d.stream.icy.name === 'Radio M\u00e1laga', d.stream.icy.name);
   check('hidden headers are mentioned', /does not let web pages see it/.test(JSON.stringify(d.sources)), d.sources);
+}
+{
+  const frame = Buffer.concat([Buffer.from([0xff, 0xf1, 0x50, 0x80, 0x2e, 0x7f, 0xfc]), Buffer.alloc(364, 0x61)]), audio = Buffer.concat(Array(40).fill(frame));  // ADTS, 44.1 kHz stereo
+  const request = async (url) => ({ status: 200, headers: new Headers({ 'content-type': 'audio/mpeg' }), redirected: false, url, body: new Blob([audio]).stream() });
+  const a = (await browser('song', { kind: 'stream', target: 'https://radio.example/live.mp3' }, { request })).d.stream.audio;
+  check('a page identifies the format from the data', a.result === 'mismatch' && a.format === 'AAC in ADTS', a);
+  const open = recorded('separate'), closed = async (url, init) => { if (/audio|a7/.test(url)) throw new TypeError('Failed to fetch'); return open.request(url, init); };
+  const b = (await browser('separate', { kind: 'stream', target: 'https://video.example/good.m3u8' }, { request: closed })).d.stream.audio;
+  check('an audio track closed to web pages is not verified', b.result === 'unsupported' && b.reason === 'browser_blocked' && b.declared[0].verdict === 'unverified' && b.format === '', b);
+  check('a page says that declarations can be hidden', a.headers_hidden === true && a.declared_kbps === null, a);
+}
+{
+  const open = recorded('protected'), without = (part) => async (url, init) => { if (url.includes(part)) throw new TypeError('Failed to fetch'); return open.request(url, init); };
+  const p = async (name, part) => (await browser('protected', { kind: 'stream', target: `https://key.example/${name}.m3u8` }, { request: without(part) })).d.stream.protection;
+  const key = await p('open', '/keys/'), data = await p('open', 'open-7'), clear = await p('untrue', '.m3u8');
+  check('a key server closed to web pages is a browser limit', key.class === 'encrypted' && key.key_endpoint.state === 'browser_blocked' && key.browser_blocked && /says nothing about protection/.test(key.note), key);
+  check('a closed segment leaves only the declaration', data.class === 'encrypted' && data.confidence === 'declared' && data.browser_blocked, data);
+  const init = await p('noinit', 'gone-init');
+  check('a closed initialization section is a browser limit', init.class === 'not_signaled' && init.browser_blocked, init);
+  check('a closed stream is not called protected', clear.class === 'unchecked' && clear.browser_blocked, clear);
 }
 {
   const { module } = await browser('song', { kind: 'station', target: '4366' });

@@ -91,6 +91,8 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); }
 dl.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 20px; }
 dl.facts dt { color: var(--soft); }
 dl.facts dd { overflow-wrap: anywhere; }
+dl.facts + .table { margin-top: 12px; }
+section > .now-meta ~ p, section > .now-meta ~ dl { margin-top: 8px; }
 .mono, td.num { font-family: var(--mono); font-size: 13.5px; }
 .table { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 table { border-collapse: collapse; width: 100%; font-size: 14px; }

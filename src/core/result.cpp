@@ -103,16 +103,32 @@ bool isUtf8(std::string_view s) {
     return true;
 }
 
+// Text that is not UTF-8 is either UTF-8 that was cut or damaged, or an older one byte
+// encoding. When most of the bytes beyond ASCII form valid characters it is the former, and only
+// the bad bytes are lost. Otherwise the text is read as Windows-1252, which contains Latin-1.
 std::string toUtf8(std::string_view s) {
     if (isUtf8(s)) return std::string(s);
+    static const unsigned short k1252[32] = {0x20AC, 0xFFFD, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0xFFFD, 0x017D, 0xFFFD,
+                                             0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0xFFFD, 0x017E, 0x0178};
+    size_t good = 0, bad = 0;
+    for (size_t i = 0; i < s.size();) {
+        const size_t n = utf8Len(s, i);
+        if (n > 1) ++good;
+        i += n ? n : 1;
+        if (n == 0) for (++bad; i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80;) ++i;  // one bad character, however many bytes are left of it
+    }
     std::string out;
-    for (unsigned char c : s) {
-        if (c < 0x80) {
-            out += static_cast<char>(c);
-        } else {
-            out += static_cast<char>(0xC0 | (c >> 6));
-            out += static_cast<char>(0x80 | (c & 0x3F));
-        }
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        const size_t n = good >= bad ? utf8Len(s, i) : c < 0x80 ? 1 : 0;
+        if (n) { out += s.substr(i, n); i += n; continue; }
+        ++i;
+        if (good >= bad) while (i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) ++i;  // the rest of the same bad character
+        const unsigned v = good >= bad ? 0xFFFD : c < 0xA0 ? k1252[c - 0x80] : c;
+        if (good >= bad && i == s.size()) break;  // a character cut off at the end
+        if (v >= 0x800) out += static_cast<char>(0xE0 | v >> 12);
+        out += static_cast<char>(v >= 0x800 ? 0x80 | (v >> 6 & 0x3F) : 0xC0 | v >> 6);
+        out += static_cast<char>(0x80 | (v & 0x3F));
     }
     return out;
 }
@@ -147,6 +163,14 @@ static const std::array<const char*, 18> kSecretKeys = {
     "rj-tok", "token", "access_token", "auth", "authorization", "sig", "signature", "key", "apikey", "api_key",
     "password", "passwd", "secret", "session", "sessionid", "listenerid", "profileid", "aw_0_1st.skey"};
 
+// Names of signed or expiring address parameters. Whatever is reported as a token is also hidden.
+bool tokenName(const std::string& name) {
+    const std::string n = lower(name);
+    for (const char* k : {"rj-tok", "auth", "authorization", "sig", "hmac", "hdnts", "hdnea", "hdntl", "jwt", "policy", "key-pair-id", "x-amz-credential", "x-goog-credential", "session", "sessionid", "hash", "md5", "st", "wmsauthsign"})
+        if (n == k) return true;
+    return n.find("token") != std::string::npos || n.find("signature") != std::string::npos;
+}
+
 bool secretName(const std::string& name) {
     const std::string n = lower(name);
     for (const char* k : kSecretKeys) if (n == k) return true;
@@ -176,7 +200,7 @@ std::string redact(std::string text) {
         const std::string word = lower(s.substr(i, e - i));
         out += s.substr(i, e - i);
         i = e;
-        bool hide = false;
+        bool hide = tokenName(word);
         for (const char* k : kSecretKeys) hide = hide || word == k;
         if (!hide) continue;
         size_t v = i + quote(i);

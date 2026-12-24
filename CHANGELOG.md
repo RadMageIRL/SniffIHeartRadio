@@ -2,6 +2,42 @@
 
 This project follows [semantic versioning](https://semver.org/).
 
+## 1.0.0-rc.2
+
+Reports the real audio format of a stream and how it is protected, and fixes wrong now-playing answers found in 1.0.0-rc.1.
+
+### Added
+
+- An audio format check. The codec and container are read from the data and compared with every declaration. A declaration counts as a match only after the audio itself was seen.
+- Encryption and DRM diagnostics: AES-128, SAMPLE-AES, FairPlay, Widevine, PlayReady and Common Encryption, key servers, logins, expiring tokens, key rotation and initialization vectors. Each result names its evidence. DRM is recognized, never circumvented.
+- Audio in a separate track of a video stream is checked in that track.
+- Protection entries of DASH manifests. The rest of DASH is not supported.
+- Now-playing fields inside ICY titles, which iHeart sends on addresses without `/hls.m3u8`.
+
+### Changed
+
+- Reports have the new fields `stream.audio` and `stream.protection`. All earlier fields are still there.
+- CSV has seven new columns at the end of each stream, now-playing and report row, and an encryption column before them in the segment table. Earlier columns keep their places. Scripts that count columns need a change. The README lists the names.
+- The `stream`, `metadata`, `monitor` and `report` commands request an ordinary HLS key when a playlist names one. `--no-id3` prevents that.
+- A server that announces audio but sends a web page is an error. Real audio without a content type is accepted.
+
+### Fixed
+
+- Break markers in ID3 tags were shown as confirmed songs.
+- ICY titles on some iHeart addresses were shown as raw attributes, and ads and promos as songs.
+- Sponsor promos and empty entries counted as songs.
+- An old ID3 song could win over an ad for minutes.
+- Windows-1252 quotes and dashes disappeared from titles, and one damaged character garbled the whole title.
+- On Windows, saving to the station cache failed when another program had the file open for a moment. Saves are now tried again for a short time.
+- API entries with an unusable title or artist were shown as confirmed.
+- Low rate MP3 segments and encrypted segments were reported as unknown.
+- Byte ranges in playlists were ignored, so the wrong part of a file was read.
+- More kinds of address tokens are hidden, such as Akamai and Amazon signatures.
+
+### Removed
+
+- The two old `SniffIHeartRadio.exe` builds of the original prober, which had the same name as the current program. Their source stays in the repository.
+
 ## 1.0.0-rc.1
 
 First versioned build. SniffIHeartRadio is now a command line tool, a local web interface and a browser edition on one shared core.

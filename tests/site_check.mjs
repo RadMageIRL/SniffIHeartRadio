@@ -101,6 +101,7 @@ try {
   check('run works again', !(await js("document.getElementById('go').disabled")));
   check('icy titles', await run('stream', 'https://icy.example/live') && (await text('.now .big')) === 'Artist - Track', await text('#result'));
   check('a closed server is explained', await run('stream', 'https://closed.example/live') && (await text('#result .error')).includes('does not let web pages read it'), await text('#result'));
+  check('and its format is not called a match', (await text('#result')).includes('Inspection not supported') && !(await text('#result')).includes('Confirmed match'), await text('#result'));
   check('plain http is explained', await run('stream', 'http://icy.example/live') && (await text('#result .error')).includes('refuses addresses that start with http'), await text('#result'));
   check('private address refused', await run('stream', 'https://10.1.2.3/') && /private|local/.test(await text('#result .error')), await text('#result'));
 
@@ -170,7 +171,7 @@ try {
   const real = problems.filter((p) => !/closed\.example|ERR_FAILED|0123456789abcdef/.test(p));  // refused on purpose above
   check('no page errors', real.length === 0, real.join(' | '));
 } catch (e) { failures++; console.log('FAIL ' + e.stack); }
-close();
+await close();
 for (const c of children) c.kill();
 server.close(); server.closeAllConnections();
 console.log(failures ? `${failures} of ${checks} site checks failed` : `${checks} site checks passed`);

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(SniffIHeartRadio VERSION 1.0.0 LANGUAGES CXX)
-set(SNIFF_PRERELEASE "rc.1" CACHE STRING "Pre-release label, empty for a final build")
+set(SNIFF_PRERELEASE "rc.2" CACHE STRING "Pre-release label, empty for a final build")
 set(SNIFF_VERSION "${PROJECT_VERSION}")
 if(SNIFF_PRERELEASE)
   string(APPEND SNIFF_VERSION "-${SNIFF_PRERELEASE}")
@@ -19,7 +19,7 @@ configure_file(cmake/version.h.in generated/version.h @ONLY)
 # The browser edition. Configure with emcmake; scripts/build_site.py does it.
 if(EMSCRIPTEN)
   add_executable(sniff src/browser/browser.cpp src/web/requests.cpp src/core/result.cpp src/core/net.cpp
-    src/core/parse.cpp src/core/diagnostics.cpp src/core/render.cpp src/core/cache.cpp src/core/files.cpp)
+    src/core/parse.cpp src/core/audio.cpp src/core/protect.cpp src/core/diagnostics.cpp src/core/render.cpp src/core/cache.cpp src/core/files.cpp)
   target_include_directories(sniff PRIVATE include src/web ${CMAKE_BINARY_DIR}/generated)
   target_include_directories(sniff SYSTEM PRIVATE ${CMAKE_SOURCE_DIR})
   target_compile_options(sniff PRIVATE -Wall -Wextra -fexceptions -ffile-prefix-map=${CMAKE_SOURCE_DIR}=.)
@@ -67,7 +67,7 @@ if(WIN32)
 endif()
 
 add_library(sniffcore STATIC
-  src/core/result.cpp src/core/net.cpp src/core/curl_transport.cpp src/core/parse.cpp
+  src/core/result.cpp src/core/net.cpp src/core/curl_transport.cpp src/core/parse.cpp src/core/audio.cpp src/core/protect.cpp
   src/core/files.cpp src/core/cache.cpp src/core/diagnostics.cpp src/core/render.cpp)
 target_include_directories(sniffcore PUBLIC include ${CMAKE_BINARY_DIR}/generated)
 target_include_directories(sniffcore SYSTEM PUBLIC ${CMAKE_SOURCE_DIR})  # json.hpp lives at the top level

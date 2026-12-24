@@ -1,6 +1,8 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <thread>
 
 #include "sniff/diagnostics.h"
 #include "test.h"
@@ -49,6 +51,9 @@ TEST("text helpers keep output safe") {
     EQ(printable("a\xC2\x9B" "31mb"), "a 31mb");  // C1 control sequence introducer
     EQ(clip("ab\xC3\xA9", 3), "ab");
     EQ(toUtf8("\xE9"), "\xC3\xA9");
+    EQ(toUtf8("\x93Hi\x94 \x96 Don\x92t"), "\xE2\x80\x9CHi\xE2\x80\x9D \xE2\x80\x93 Don\xE2\x80\x99t");  // Windows-1252
+    EQ(toUtf8("Bj\xC3\xB6rk J\xC3"), "Bj\xC3\xB6rk J"); EQ(toUtf8("Bj\xC3\xB6rk \xE2\x80"), "Bj\xC3\xB6rk ");  // cut inside a character
+    EQ(toUtf8("Bj\xC3\xB6rk J\xFFga"), "Bj\xC3\xB6rk J\xEF\xBF\xBDga");  // one bad byte costs one character
     CHECK(!isUtf8("\xC0\x80")); CHECK(!isUtf8("\xED\xA0\x80")); CHECK(isUtf8("\xF0\x9F\x98\x80"));
 }
 TEST("JSON parsing reports errors and limits depth") {
@@ -75,7 +80,7 @@ TEST("during a break the last song is not reported as playing") {
 namespace {
 struct Edited : Transport {
     std::unique_ptr<ReplayTransport> inner;
-    std::string spot = "M"; long long end = 0;
+    std::string spot = "M"; long long end = 0; bool other = false;  // other: the API lists a different song
     HttpResponse fetchOnce(const HttpRequest& q, const NetPolicy& p, const CancelToken& c) override {
         HttpResponse r = inner->fetchOnce(q, p, c);
         if (q.url.find("playlist.m3u8") != std::string::npos)
@@ -84,15 +89,16 @@ struct Edited : Transport {
         if (q.url.find("trackHistory") != std::string::npos) {
             json j = json::parse(r.body);
             j["data"][0]["endTime"] = end;
+            if (other) for (auto& x : j["data"]) x["title"] = "Another Song";
             r.body = j.dump();
         }
         return r;
     }
 };
-json edited(const char* spot, long long ended_ago, bool id3 = false) {
+json edited(const char* spot, long long ended_ago, bool id3 = false, bool other = false) {
     Error e; Edited t; CancelToken c; Options o; o.inspect_id3 = id3;
     t.inner = ReplayTransport::open(std::string(FIXTURES) + "/song", e);
-    t.spot = spot; t.end = t.inner->now() - ended_ago;
+    t.spot = spot; t.other = other; t.end = t.inner->now() - ended_ago;
     const long long now = t.inner->now();
     Env env{t, [now] { return now; }, c, [](int) {}, {}, {}, {}};
     return runMetadata(env, "4366", o)["now_playing"];
@@ -108,6 +114,13 @@ TEST("stream tags that contradict each other are a best guess") {
     EQ(n["state"], "song"); EQ(n["source"], "id3"); EQ(n["agreement"], "mixed"); EQ(n["confidence"], "heuristic");
     const json same = edited("M", 65, true);
     EQ(same["source"], "id3"); EQ(same["confidence"], "confirmed");
+}
+TEST("a segment tag whose song is long over does not win") {
+    const json n = edited("T", 400, true);  // seen live on 1469: the ID3 tag kept a song for minutes of ads
+    EQ(n["source"], "manifest"); EQ(n["state"], "promo"); CHECK(n["confidence"] != "heuristic");
+    EQ(edited("T", 150, true)["source"], "id3");               // still within the time the API may lag
+    EQ(edited("T", 400, true, true)["source"], "id3");         // the API does not know the song, so nothing is proven
+    EQ(edited("M", 400, true)["source"], "id3");               // the playlist still names the same song
 }
 TEST("failures carry an error state") {
     const json down = run("metadata", "down");
@@ -220,7 +233,7 @@ TEST("renderers agree on the facts and escape their format") {
 }
 TEST("negative numbers stay numbers in CSV") {
     const std::string c = renderCsv(run("stream", "song"));
-    CHECK(c.find(",-1\r\n") != std::string::npos); CHECK(c.find("'-1") == std::string::npos);
+    CHECK(c.find(",-1,") != std::string::npos); CHECK(c.find("'-1") == std::string::npos);
 }
 TEST("every kind renders in every format for every scenario") {
     for (const char* k : {"station", "metadata", "stream", "latency", "handshake", "monitor", "report"})
@@ -244,6 +257,19 @@ TEST("the cache keeps user names, other stations and unknown fields") {
     CHECK(parseJson(slurp(p), j, why));
     EQ(j["zc3"]["station_name"], "New"); EQ(j["zc3"]["name_source"], "iheart"); EQ(j.size(), 3u);
 }
+#ifdef _WIN32
+TEST("a save waits for a program that has the cache open") {
+    const auto p = scratch("cache.json");
+    std::ofstream(p) << R"({"zc2":{"station_id":2}})";
+    auto reader = std::make_unique<std::ifstream>(p);  // opened without delete sharing, as most programs do
+    std::thread t([&] { std::this_thread::sleep_for(std::chrono::milliseconds(150)); reader.reset(); });
+    CHECK(!StationCache(p.string()).put(3, "New", "t"));
+    t.join();
+    CHECK(slurp(p).find("zc3") != std::string::npos);
+    std::ifstream stays(p);
+    CHECK(!!StationCache(p.string()).put(4, "Late", "t")); CHECK(slurp(p).find("zc4") == std::string::npos);
+}
+#endif
 TEST("damaged caches are reported and copied before a write") {
     const auto p = scratch("cache.json");
     std::ofstream(p) << "{oops";

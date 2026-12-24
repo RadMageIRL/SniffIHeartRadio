@@ -6,6 +6,7 @@ audio is stored. Run it only when a scenario needs to change.
 """
 import json
 import pathlib
+import uuid
 
 HERE = pathlib.Path(__file__).parent
 NOW = 1798037400
@@ -71,12 +72,44 @@ def tag(*frames):
     return b"ID3\x04\0\0" + bytes([n >> 21 & 127, n >> 14 & 127, n >> 7 & 127, n & 127]) + b
 
 
+def adts(count, size=64):
+    """AAC frame headers as iHeart sends them, 24 kHz mono, with filler in place of audio."""
+    return (b"\xff\xf1\x58" + bytes([1 << 6 | size >> 11, size >> 3 & 255, (size & 7) << 5 | 0x1F]) + b"\xfc" + b"a" * (size - 7)) * count
+
+
+def packet(pid, start, payload):
+    """One MPEG-TS packet; the payload is padded at the front as the format requires."""
+    head = b"\x47" + ((0x4000 if start else 0) | pid).to_bytes(2, "big")
+    pad = 183 - len(payload)
+    if pad < 0:
+        return head + b"\x10" + payload[:184]
+    return head + b"\x30" + bytes([pad]) + (b"\0" + b"\xff" * (pad - 1) if pad else b"") + payload
+
+
+def table(kind, body):
+    """A program table with its CRC-32, which strict readers check."""
+    t = b"\0" + bytes([kind]) + (0xB000 | len(body) + 4).to_bytes(2, "big") + body
+    crc = 0xFFFFFFFF
+    for x in t[1:]:
+        crc ^= x << 24
+        for _ in range(8):
+            crc = (crc << 1 ^ (0x04C11DB7 if crc >> 31 else 0)) & 0xFFFFFFFF
+    return t + crc.to_bytes(4, "big")
+
+
+def video_only(count=8):
+    """A transport stream whose program map lists H.264 and no sound."""
+    pat = table(0, b"\0\1\xc1\0\0\0\1\xe1\0")
+    pmt = table(2, b"\0\1\xc1\0\0\xe1\1\xf0\0\x1b\xe1\1\xf0\0")
+    return packet(0, True, pat) + packet(0x100, True, pmt) + b"".join(packet(0x101, not i, b"v" * 184) for i in range(count))
+
+
 def segment(title, artist, spot, inst="-1"):
     """Two consecutive tags, which is what the live segments contain."""
     ts = tag(frame("PRIV", b"com.apple.streaming.transportStreamTimestamp\0" + bytes(4) + b"\x01\x71\xa3\x66"))
     song = tag(frame("TIT2", b"\x03" + title.encode()), frame("TPE1", b"\x03" + artist.encode()),
                frame("WXXX", b"\0URL\0" + f'song_spot="{spot}" spotInstanceId="{inst}"'.encode()))
-    return ts + song + b"\xff\xf1\x50\x80\x02\x1f\xfc" + bytes(64)
+    return ts + song + adts(8)
 
 
 def R(url, status=200, headers=None, **body):
@@ -176,4 +209,146 @@ write("icy", "Shoutcast style stream with interleaved metadata, and a PLS playli
       hex=pcm + icy("StreamTitle='Example Artist - Don't Stop';StreamUrl='';") + pcm + "00" + pcm),
     R("http://radio.example.com/listen.pls", 200, {"Content-Type": "audio/x-scpls"},
       lines=["[playlist]", "NumberOfEntries=1", "File1=" + ICYURL, "Title1=Fixture FM"])])
+V = "https://video.example/"
+TS = {"Content-Type": "video/mp2t"}
+AAC = {"Content-Type": "audio/aac"}
+
+
+def separate(name, audio):
+    """A video variant without sound and an audio track with a playlist of its own."""
+    return [
+        R(V + name + ".m3u8", 200, HLS, lines=[
+            "#EXTM3U", f'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="{name}-audio.m3u8"',
+            '#EXT-X-STREAM-INF:BANDWIDTH=900000,CODECS="avc1.4d401f,mp4a.40.2",AUDIO="a"', "video.m3u8"])] + audio
+
+
+write("separate", "Video with its sound in a separate track: readable, of another format than declared, and missing.", [
+    R(V + "video.m3u8", 200, HLS, lines=["#EXTM3U", "#EXT-X-TARGETDURATION:6", "#EXT-X-MEDIA-SEQUENCE:7", "#EXTINF:6,", "v7.ts"]),
+    R(V + "v7.ts", 200, TS, hex=video_only().hex())]
+    + separate("good", [R(V + "good-audio.m3u8", 200, HLS, lines=["#EXTM3U", "#EXT-X-TARGETDURATION:6", "#EXTINF:6,", "a7.aac"]),
+                        R(V + "a7.aac", 200, AAC, hex=adts(8).hex())])
+    + separate("wrong", [R(V + "wrong-audio.m3u8", 200, HLS, lines=["#EXTM3U", "#EXT-X-TARGETDURATION:6", "#EXTINF:6,", "w7.aac"]),
+                         R(V + "w7.aac", 200, AAC, hex=((b"\xff\xfb\x90\0" + b"a" * 413) * 6).hex())])
+    + separate("missing", [R(V + "missing-audio.m3u8", 404, {"Content-Type": "text/plain"}, body="not found")]))
+
+
+# ---- Protection. Every key here was made up for these fixtures and opens nothing else. ----
+def cbc(data, key, iv):
+    """AES-128 CBC with padding, written out so that the generator needs no package. Checked against openssl."""
+    def twice(v):
+        return (v << 1 ^ (0x11B if v & 0x80 else 0)) & 0xFF
+    log, exp, v = {}, [], 1
+    for i in range(255):
+        exp.append(v)
+        log[v] = i
+        v ^= twice(v)
+    box = []
+    for i in range(256):
+        q = exp[(255 - log[i]) % 255] if i else 0
+        box.append(q ^ (q << 1 | q >> 7) & 255 ^ (q << 2 | q >> 6) & 255 ^ (q << 3 | q >> 5) & 255 ^ (q << 4 | q >> 4) & 255 ^ 0x63)
+    w, r = [list(key[i:i + 4]) for i in range(0, 16, 4)], 1
+    for i in range(4, 44):
+        t = w[-1]
+        if i % 4 == 0:
+            t = [box[b] for b in t[1:] + t[:1]]
+            t[0] ^= r
+            r = twice(r)
+        w.append([a ^ b for a, b in zip(w[i - 4], t)])
+    rk = [sum(w[i:i + 4], []) for i in range(0, 44, 4)]
+    data += bytes([16 - len(data) % 16]) * (16 - len(data) % 16)
+    out, last = b"", iv
+    for i in range(0, len(data), 16):
+        s = [a ^ b ^ c for a, b, c in zip(data[i:i + 16], last, rk[0])]
+        for n in range(1, 11):
+            s = [box[s[(k + 4 * (k % 4)) % 16]] for k in range(16)]
+            if n < 10:
+                for c in range(0, 16, 4):
+                    a = s[c:c + 4]
+                    s[c:c + 4] = [twice(a[k] ^ a[(k + 1) % 4]) ^ a[(k + 1) % 4] ^ a[(k + 2) % 4] ^ a[(k + 3) % 4] for k in range(4)]
+            s = [a ^ b for a, b in zip(s, rk[n])]
+        last = bytes(s)
+        out += last
+    return out
+
+
+def mp4(kind, body):
+    return (len(body) + 8).to_bytes(4, "big") + kind.encode() + body
+
+
+def locked_mp4(scheme, *systems):
+    """An initialization section with an encrypted AAC track. Only the header exists, there is no audio."""
+    config = b"\x05\x02\x12\x10"
+    decoder = b"\x04\x11\x40\x15" + bytes(11) + config
+    esds = mp4("esds", bytes(4) + b"\x03" + bytes([len(decoder) + 3]) + bytes(3) + decoder)
+    size, constant = (8, b"") if scheme == "cenc" else (0, b"\x10" + bytes(16))
+    tenc = mp4("tenc", bytes(6) + bytes([1, size]) + bytes(range(16)) + constant)
+    sinf = mp4("sinf", mp4("frma", b"mp4a") + mp4("schm", bytes(4) + scheme.encode() + b"\0\1\0\0") + mp4("schi", tenc))
+    entry = mp4("enca", bytes(6) + b"\0\1" + bytes(8) + b"\0\2\0\x10" + bytes(4) + (44100).to_bytes(2, "big") + bytes(2) + esds + sinf)
+    stbl = mp4("stbl", mp4("stsd", bytes(4) + b"\0\0\0\1" + entry))
+    pssh = b"".join(mp4("pssh", bytes(4) + uuid.UUID(s).bytes + b"\0\0\0\x0f" + b"FIXTUREPSSHDATA") for s in systems)
+    return mp4("ftyp", b"iso6") + mp4("moov", pssh + mp4("trak", mp4("mdia", mp4("minf", stbl))))
+
+
+K = "https://key.example/"
+KEY, OTHER = b"fixture-key-0001", b"fixture-key-0002"
+WIDEVINE, PLAYREADY = "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed", "9a04f079-9840-4286-ab92-e65be0885f95"
+FAIRPLAY = 'KEYFORMAT="com.apple.streamingkeydelivery",KEYFORMATVERSIONS="1"'
+sound = segment("Christmas Canon", "Trans-Siberian Orchestra", "M")
+number = (7).to_bytes(16, "big")  # the IV of segment 7 when the playlist states none
+BYTES = {"Content-Type": "application/octet-stream"}
+locked = []
+
+
+def secured(name, lines, data=None, kind=AAC, ext="aac"):
+    """A playlist whose last segment is number 7."""
+    locked.append(R(K + name + ".m3u8", 200, HLS, lines=["#EXTM3U", "#EXT-X-VERSION:5", "#EXT-X-TARGETDURATION:10"] + lines + ["#EXTINF:10,", f"{name}-7.{ext}"]))
+    if data is not None:
+        locked.append(R(K + f"{name}-7.{ext}", 200, kind, hex=data.hex()))
+
+
+def picture_first(count, sound=b""):
+    """Video packets first, as real streams have them. The program map lists AAC, which comes last or not at all."""
+    d = video_only(0)
+    pmt = table(2, b"\0\1\xc1\0\0\xe1\1\xf0\0\x1b\xe1\1\xf0\0\x0f\xe1\2\xf0\0")
+    d = d[:188] + packet(0x100, True, pmt) + b"".join(packet(0x101, not i, b"v" * 184) for i in range(count))
+    return d + (packet(0x102, True, b"\0\0\1\xc0\0\0\x80\0\0" + sound) if sound else b"")
+
+
+seq = "#EXT-X-MEDIA-SEQUENCE:7"
+secured("open", [seq, '#EXT-X-KEY:METHOD=AES-128,URI="keys/open.key?token=FIXTUREKEYTOKEN&user=1"'], cbc(sound, KEY, number))
+locked.append(R(K + "keys/open.key?token=FIXTUREKEYTOKEN&user=1", 200, BYTES, hex=KEY.hex()))
+secured("stated", [seq, '#EXT-X-KEY:METHOD=AES-128,URI="keys/plain.key",IV=0x000102030405060708090A0B0C0D0E0F,KEYFORMAT="identity",KEYFORMATVERSIONS="1"'], cbc(sound, KEY, bytes(range(16))))
+locked.append(R(K + "keys/plain.key", 200, BYTES, hex=KEY.hex()))
+secured("offset", [seq, '#EXT-X-KEY:METHOD=AES-128,URI="keys/plain.key",IV=0xFFEEDDCCBBAA99887766554433221100'], cbc(sound, KEY, number))  # the stated IV is wrong
+secured("ranged", [seq, '#EXT-X-KEY:METHOD=AES-128,URI="keys/plain.key",IV=0xFFEEDDCCBBAA99887766554433221100', "#EXT-X-BYTERANGE:720@7000"], cbc(sound, KEY, number))  # the server ignores the range
+TS = {"Content-Type": "video/mp2t"}
+secured("late", [seq, '#EXT-X-KEY:METHOD=AES-128,URI="keys/plain.key"'], cbc(picture_first(90, adts(5, 32)), KEY, number), TS, "ts")  # the sound starts after 16 KB
+secured("picture", [seq, '#EXT-X-KEY:METHOD=AES-128,URI="keys/plain.key"'], cbc(picture_first(4), KEY, number), TS, "ts")  # opens, but holds no sound
+secured("halfopen", [seq, "#EXT-X-BYTERANGE:640@0", "#EXTINF:10,", "halfopen-7.aac", '#EXT-X-KEY:METHOD=AES-128,URI="keys/plain.key"', "#EXT-X-BYTERANGE:640@640"], sound + cbc(sound, KEY, number))  # only the newest part is encrypted, and the server ignores ranges
+locked.append(R(K + "session.m3u8", 200, HLS, lines=["#EXTM3U", '#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI="skd://FIXTUREASSET",' + FAIRPLAY, '#EXT-X-STREAM-INF:BANDWIDTH=99000,CODECS="mp4a.40.2"', "open.m3u8"]))
+secured("boxed", [seq, '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="keys/plain.key"', '#EXT-X-MAP:URI="multi-init.mp4"'], mp4("moof", bytes(8)), {"Content-Type": "video/mp4"}, "m4s")  # DRM is named only in the initialization section
+secured("noinit", [seq, '#EXT-X-MAP:URI="gone-init.mp4"'], mp4("moof", bytes(8)), {"Content-Type": "video/mp4"}, "m4s")
+secured("wrongkey", [seq, '#EXT-X-KEY:METHOD=AES-128,URI="keys/other.key"'], cbc(sound, KEY, number))
+locked.append(R(K + "keys/other.key", 200, BYTES, hex=OTHER.hex()))
+secured("login", [seq, '#EXT-X-KEY:METHOD=AES-128,URI="keys/login.key"'], cbc(sound, KEY, number))
+locked.append(R(K + "keys/login.key", 401, {"WWW-Authenticate": 'Basic realm="FIXTUREREALM"'}, body="login"))
+secured("refused", [seq, '#EXT-X-KEY:METHOD=AES-128,URI="keys/refused.key"'], cbc(sound, KEY, number))
+locked.append(R(K + "keys/refused.key", 403, None, body="no"))
+secured("page", [seq, '#EXT-X-KEY:METHOD=AES-128,URI="keys/page.key"'], cbc(sound, KEY, number))
+locked.append(R(K + "keys/page.key", 200, {"Content-Type": "text/html"}, body="<html><body>Sign in</body></html>"))
+secured("untrue", [seq, '#EXT-X-KEY:METHOD=AES-128,URI="keys/plain.key"'], sound)  # declared as encrypted, sent in the clear
+secured("rotating", ["#EXT-X-MEDIA-SEQUENCE:4", '#EXT-X-KEY:METHOD=AES-128,URI="keys/other.key"', "#EXTINF:10,", "a4.aac", "#EXT-X-KEY:METHOD=NONE", "#EXTINF:10,", "a5.aac",
+                     '#EXT-X-KEY:METHOD=AES-128,URI="keys/other.key"', "#EXTINF:10,", "a6.aac", '#EXT-X-KEY:METHOD=AES-128,URI="keys/plain.key"'], cbc(sound, KEY, number))
+secured("sample", [seq, '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="keys/plain.key",IV=0x01'], sound)  # headers stay readable
+secured("fairplay", [seq, '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://FIXTUREASSET",' + FAIRPLAY], sound)
+secured("multi", [seq, '#EXT-X-KEY:METHOD=SAMPLE-AES-CTR,URI="data:text/plain;base64,RklYVFVSRVBTU0g=",KEYFORMAT="urn:uuid:' + WIDEVINE + '",KEYFORMATVERSIONS="1"',
+                  '#EXT-X-KEY:METHOD=SAMPLE-AES-CTR,URI="data:text/plain;base64,RklYVFVSRVBSTw==",KEYFORMAT="com.microsoft.playready",KEYFORMATVERSIONS="1"',
+                  '#EXT-X-MAP:URI="multi-init.mp4"'], mp4("moof", bytes(8)), {"Content-Type": "video/mp4"}, "m4s")
+locked.append(R(K + "multi-init.mp4", 200, {"Content-Type": "video/mp4"}, hex=locked_mp4("cenc", WIDEVINE, PLAYREADY).hex()))
+secured("unknown", [seq, '#EXT-X-KEY:METHOD=EXAMPLE-LOCK,URI="https://key.example/lock",KEYFORMAT="com.example.lock"'], b"\x9c\x17" * 400)
+locked.append(R(K + "manifest.mpd", 200, {"Content-Type": "application/dash+xml"}, body='<?xml version="1.0"?>\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet mimeType="audio/mp4">'
+                '<ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cbcs"/><ContentProtection schemeIdUri="urn:uuid:' + WIDEVINE.upper() + '"><cenc:pssh>RklYVFVSRVBTU0g=</cenc:pssh></ContentProtection>'
+                "</AdaptationSet></Period></MPD>"))
+locked.append(R(K + "members?exp=1798040000&sig=FIXTURESIGNATURE", 401, {"WWW-Authenticate": 'Bearer error="FIXTURECHALLENGE"'}, body="login"))
+write("protected", "Encrypted, DRM signaled, login protected and falsely declared streams. All keys and names are invented.", locked)
 print("fixtures written")

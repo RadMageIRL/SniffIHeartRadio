@@ -46,6 +46,7 @@ std::string toUtf8(std::string_view s);         // invalid UTF-8 is read as Lati
 std::string printable(std::string_view s);      // control characters become spaces, for terminals
 std::string clip(std::string s, size_t max);    // never splits a UTF-8 sequence
 std::string redact(std::string text);           // hides token and identifier values
+bool tokenName(const std::string& name);        // an address parameter that signs or limits access
 bool secretName(const std::string& name);       // a header or field whose whole value must be hidden
 
 // JSON helpers that never throw.

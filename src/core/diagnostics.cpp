@@ -6,6 +6,8 @@
 #include <random>
 #include <thread>
 
+#include "sniff/audio.h"
+#include "sniff/protect.h"
 #include "version.h"
 
 namespace sniff {
@@ -32,6 +34,11 @@ std::string squash(const std::string& s) {
     return o;
 }
 
+// "Basic realm=..." gives "Basic". The rest can hold a challenge or name an account system.
+std::string schemeOf(const std::string& challenge) {
+    return clip(challenge.substr(0, challenge.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-")), 32);
+}
+
 // Last pass over a finished document, so no field can carry a token out.
 void hideSecrets(json& j) {
     if (j.is_string()) j = redact(clip(j.get<std::string>(), 8192));
@@ -47,18 +54,26 @@ public:
     const Env& env;
     const Options& opt;
     json exchanges = json::array(), warnings = json::array();
+    std::vector<AccessNote> access;  // refusals and tokens seen since inspectStream began
+    std::vector<TokenNote> tokens;
 
-    FetchResult get(const std::string& label, HttpRequest req, int* index = nullptr) {
+    // `secret` marks the answer as a key: its bytes and the details of its address are not kept.
+    FetchResult get(const std::string& label, HttpRequest req, int* index = nullptr, bool secret = false) {
         req.user_agent = opt.user_agent.empty() ? defaultUserAgent() : opt.user_agent;
         req.timeout_ms = opt.timeout_ms;
         req.connect_timeout_ms = opt.connect_timeout_ms;
         FetchResult r = fetch(env.http, std::move(req), opt.policy, env.cancel);
         if (env.log) {
-            std::string l = label + ": " + redact(r.final_url) + " -> ";
+            std::string l = label + ": " + (secret ? safeKeyUri(r.final_url) : redact(r.final_url)) + " -> ";
             env.log(l + (r.response.error ? std::string(errorName(r.response.error.code)) : "HTTP " + std::to_string(r.response.status)));
         }
         if (index) *index = static_cast<int>(exchanges.size());
-        if (exchanges.size() < 60) exchanges.push_back(record(label, r));
+        if (const long s = r.response.status; (s == 401 || s == 403 || s == 407) && access.size() < 10) {
+            access.push_back({label, schemeOf(r.response.header("www-authenticate")), s});
+        }
+        for (const auto& h : r.hops)
+            if (AddressTokens t = addressTokens(h.url); !t.names.empty() && tokens.size() < 10 && (tokens.empty() || tokens.back().where != label)) tokens.push_back({label, std::move(t)});
+        if (exchanges.size() < 60) exchanges.push_back(record(label, r, secret));
         return r;
     }
     void step(const std::string& what, int done, int total) const { if (env.progress) env.progress(what, done, total); }
@@ -84,21 +99,38 @@ private:
     Steady::time_point t0_;
     long long started_;
 
-    json record(const std::string& label, const FetchResult& r) const {
+    json record(const std::string& label, const FetchResult& r, bool secret) const {
         const auto& s = r.response;
         json h = json::object();
         for (const auto& [k, v] : s.headers)
-            if (k != "set-cookie") h[clip(k, 100)] = secretName(k) ? "REDACTED" : redact(clip(v, 2048));
+            if (k == "www-authenticate" || k == "proxy-authenticate") h[k] = schemeOf(v) + " REDACTED";
+            else if (k != "set-cookie") h[clip(k, 100)] = secretName(k) ? "REDACTED" : redact(clip(v, 2048));
         json x = {{"label", label}, {"url", r.hops.empty() ? redact(r.final_url) : redact(r.hops.front().url)},
                   {"final_url", redact(r.final_url)}, {"status", s.status}, {"error", toJson(s.error)},
                   {"content_type", s.header("content-type")}, {"bytes", s.body.size()}, {"truncated", s.truncated},
                   {"remote_ip", s.remote_ip}, {"timings", timingsJson(s.timings)}, {"redirects", hopsJson(r.hops)},
                   {"headers", h}, {"body", nullptr}, {"body_hex", nullptr}};
+        if (secret) {
+            x["url"] = safeKeyUri(r.hops.empty() ? r.final_url : r.hops.front().url);
+            x["final_url"] = safeKeyUri(r.final_url);
+            for (auto& p : x["redirects"]) for (const char* k : {"url", "location"}) p[k] = safeKeyUri(p[k].get<std::string>());
+            if (x["headers"].contains("location")) x["headers"]["location"] = safeKeyUri(s.header("location"));
+            return x;
+        }
         if (!opt.bodies || s.body.empty()) return x;
-        if (s.body.find('\0') == std::string::npos && s.header("content-type").rfind("audio/aac", 0) != 0) {
-            x["body"] = redact(clip(toUtf8(s.body.substr(0, kBodyKeep)), kBodyKeep));
+        const std::string ct = lower(s.header("content-type"));
+        // Playlists, manifests and MP4 headers can carry keys or license data in forms that no pattern finds reliably.
+        const std::string start = trim(s.body.substr(0, 64));
+        if (s.body.find("ContentProtection") != std::string::npos || s.body.find("ProtectionHeader") != std::string::npos || (start.rfind("<", 0) == 0 && s.body.find("pssh") != std::string::npos)) {
+            x["body"] = "(not shown, because it contains protection data)";
+            x["body_clipped"] = false;
+            return x;
+        }
+        const bool audio = ct.rfind("audio/", 0) == 0 && ct.find("mpegurl") == std::string::npos && ct.find("scpls") == std::string::npos;
+        if (s.body.find('\0') == std::string::npos && (!audio || isUtf8(s.body))) {
+            x["body"] = redact(clip(hideKeyUris(toUtf8(clip(s.body, kBodyKeep))), kBodyKeep));  // cut between characters
             x["body_clipped"] = s.body.size() > kBodyKeep;
-        } else {
+        } else if (start.find("#EXT") == std::string::npos && s.body.substr(0, 320).find("pssh") == std::string::npos && s.body.substr(0, 320).find("uuid") == std::string::npos && s.body.substr(0, 320).find("URI=") == std::string::npos) {
             static const char* H = "0123456789abcdef";
             std::string hex;
             for (unsigned char c : s.body.substr(0, 256)) { hex += H[c >> 4]; hex += H[c & 15]; }
@@ -117,6 +149,7 @@ struct Source {
     bool audio_aligned = false;
     int exchange = -1;
     Error error;
+    std::vector<Track> history;  // other songs the endpoint listed
 };
 
 json sourceJson(const Source& s) {
@@ -167,8 +200,39 @@ json decide(const std::vector<Source>& all, bool* different_songs = nullptr) {
         j["agreement"] = "mixed";
         j["confidence"] = confidenceName(Confidence::Heuristic);
         j["note"] = "The tags in the stream disagree: one names a song, another a commercial or promo. This happens at the edge of a break.";
+    } else if (pick->audio_aligned && pick->state == "song" && std::any_of(all.begin(), all.end(), [&](const Source& s) {
+                   return s.audio_aligned && s.state == "song" && fresh(s) && squash(s.track.title) != squash(pick->track.title); })) {
+        j["confidence"] = confidenceName(Confidence::Heuristic);
+        j["note"] = "The segment tags and the playlist name different songs.";
     }
     return j;
+}
+
+// Segment tags carry no time. When the playlist has moved on from the song they name, the API
+// can show that the song is over: then the tags are old, not evidence of what is playing.
+void checkId3Age(Run& run, std::vector<Source>& all) {
+    Source* id3 = nullptr;
+    const Source* list = nullptr;
+    for (auto& s : all) {
+        if (s.id == "id3" && s.state == "song") id3 = &s;
+        if (s.id == "manifest") list = &s;
+    }
+    if (!id3 || !list || list->state == "none" || list->state == "unknown") return;
+    const std::string title = squash(id3->track.title);
+    if (title.empty() || (list->state == "song" && squash(list->track.title) == title)) return;
+    long long end = 0;
+    std::string where;
+    for (const auto& s : all) {
+        if (s.audio_aligned) continue;
+        const auto look = [&](const Track& t) { if (t.end > end && squash(t.title) == title) { end = t.end; where = s.label; } };
+        if (s.state == "song") look(s.track);
+        for (const auto& t : s.history) look(t);
+    }
+    const long long ago = run.env.now() - end;
+    if (end == 0 || ago <= kHistoryGrace) return;
+    id3->confidence = Confidence::Stale;
+    id3->note = "Ended " + std::to_string(ago) + " s ago according to \"" + where + "\", and the playlist has moved on. The station did not update its segment tags.";
+    run.warn("The segment ID3 tags are out of date. They still name \"" + id3->track.display() + "\", which ended " + std::to_string(ago) + " s ago.");
 }
 
 Error httpError(const HttpResponse& r) {
@@ -183,6 +247,13 @@ HttpRequest jsonRequest(const std::string& url) {
     q.url = url;
     q.headers = {{"Accept", "application/json"}, {"Cache-Control", "no-cache"}};
     return q;
+}
+
+Confidence trackConfidence(const Track& t, long long now, std::string& note) {
+    const Confidence c = freshness(t, now, note);
+    if (!t.odd || c != Confidence::Confirmed) return c;
+    note = "The title or the artist was null or not text, so this entry is incomplete.";
+    return Confidence::Heuristic;
 }
 
 Source readTrackEndpoint(Run& run, const Endpoint& ep) {
@@ -206,10 +277,12 @@ Source readTrackEndpoint(Run& run, const Endpoint& ep) {
         const History h = parseHistory(j);
         if (h.shape_ok) {
             if (h.unusable) run.warn(ep.label + ": " + std::to_string(h.unusable) + " of " + std::to_string(h.entries) + " entries were not usable.");
+            if (h.odd) run.warn(ep.label + ": " + std::to_string(h.odd) + " of " + std::to_string(h.entries) + " entries have a title or artist that is null or not text.");
+            s.history = h.tracks;
             if (const Track* t = newestAired(h.tracks, now)) {
                 s.track = *t;
                 s.state = "song";
-                s.confidence = freshness(*t, now, s.note);
+                s.confidence = trackConfidence(*t, now, s.note);
                 if (t != &h.tracks.front()) run.warn(ep.label + ": the feed is out of order, so the newest entry was selected by start time.");
             } else {
                 s.note = "The feed has no entry that has started.";
@@ -219,7 +292,7 @@ Source readTrackEndpoint(Run& run, const Endpoint& ep) {
     } else if (auto t = parseTrack(j)) {
         s.track = *t;
         s.state = "song";
-        s.confidence = freshness(*t, now, s.note);
+        s.confidence = trackConfidence(*t, now, s.note);
         return s;
     }
     if (auto t = findTrack(j)) {
@@ -283,8 +356,11 @@ struct Stream {
     Error error;
     json doc = json::object();
     Playlist media;
-    std::string media_url;
+    std::string media_url, master_url, codecs;  // codecs: CODECS of the variant that was opened
+    std::optional<AudioTrack> track;            // set when its sound has a playlist of its own
     std::vector<Source> sources;
+    Playlist master, track_list;                // track_list: the playlist of that track
+    ProtectionInput seen;                       // what protectionJson needs; the lists are filled in at the end
 };
 
 json segmentJson(const Segment& s) {
@@ -292,18 +368,20 @@ json segmentJson(const Segment& s) {
     for (const auto& [k, v] : s.attrs) a[k] = secretName(k) ? "REDACTED" : redact(v);
     return {{"uri", redact(s.uri)}, {"duration", s.duration}, {"sequence", s.sequence}, {"file_number", s.file_number},
             {"class", segmentClassName(s.cls)}, {"title", s.title}, {"artist", s.artist}, {"discontinuity", s.discontinuity},
-            {"program_time", s.program_time}, {"attributes", a}};
+            {"program_time", s.program_time}, {"encryption", s.key_method.empty() ? json(nullptr) : json(printable(s.key_method))}, {"attributes", a}};
 }
 
 json playlistJson(const Playlist& p, const std::string& url) {
     json seg = json::array(), var = json::array();
     const size_t from = p.segments.size() > 200 ? p.segments.size() - 200 : 0;  // the live edge is at the end
     for (size_t i = from; i < p.segments.size(); ++i) seg.push_back(segmentJson(p.segments[i]));
-    for (const auto& v : p.variants) var.push_back({{"uri", redact(v.uri)}, {"bandwidth", v.bandwidth}, {"codecs", v.codecs}});
+    for (const auto& v : p.variants) var.push_back({{"uri", redact(v.uri)}, {"bandwidth", v.bandwidth}, {"codecs", v.codecs}, {"audio_group", v.audio}});
+    json tracks = json::array();
+    for (const auto& t : p.audio_tracks) tracks.push_back({{"group", t.group}, {"name", t.name}, {"language", t.language}, {"uri", redact(t.uri)}, {"default", t.preset}});
     json counts = {{"song", 0}, {"ad", 0}, {"promo", 0}, {"boundary", 0}, {"unknown", 0}};
     for (const auto& s : p.segments) counts[segmentClassName(s.cls)] = counts[segmentClassName(s.cls)].get<int>() + 1;
     return {{"url", redact(url)}, {"master", p.master}, {"live", !p.master && !p.ended}, {"media_sequence", p.media_sequence},
-            {"target_duration", p.target_duration}, {"segment_count", p.segment_total}, {"variants", var},
+            {"target_duration", p.target_duration}, {"segment_count", p.segment_total}, {"variants", var}, {"audio_tracks", tracks},
             {"segments", seg}, {"class_counts", counts}};
 }
 
@@ -327,6 +405,17 @@ Source manifestSource(const Playlist& p, int exchange) {
     return s;
 }
 
+// Replaces a plain reading with the iHeart fields, when the text has them.
+bool takeTagged(const Tagged& t, Source& s) {
+    if (!t.fields) return false;
+    s.track.title = t.item.title;
+    s.track.artist = t.item.artist;
+    s.state = segmentClassName(t.item.cls);
+    s.confidence = t.item.cls == SegmentClass::Unknown ? Confidence::Heuristic : Confidence::Confirmed;
+    s.note = t.item.cls == SegmentClass::Promo ? "Tagged as a station promo. Some stations tag songs this way too." : "";
+    return true;
+}
+
 Source id3Source(const Id3Info& id3, int exchange) {
     Source s;
     s.id = "id3";
@@ -342,78 +431,415 @@ Source id3Source(const Id3Info& id3, int exchange) {
     s.track.album = id3.album;
     s.state = "song";
     s.confidence = Confidence::Confirmed;
-    if (id3.url_text.find("song_spot=") != std::string::npos) {
-        // Same fields as the playlist, so reuse its rules.
-        std::string esc;
-        for (char c : id3.url_text) { if (c == '"' || c == '\\') esc += '\\'; if (c != '\n' && c != '\r') esc += c; }
-        std::string title = id3.title, artist = id3.artist;
-        std::erase_if(title, [](char c) { return c == '"' || c == '\\' || c == '\n' || c == '\r'; });
-        std::erase_if(artist, [](char c) { return c == '"' || c == '\\' || c == '\n' || c == '\r'; });
-        const Playlist p = parsePlaylist("#EXTM3U\n#EXTINF:1,title=\"" + title + "\",artist=\"" + artist + "\",url=\"" + esc + "\"\nx\n");
-        if (!p.segments.empty()) s.state = segmentClassName(p.segments[0].cls);
-    }
+    takeTagged(readTagged(id3.title, id3.artist, id3.url_text), s);  // same fields as the playlist, so the same rules
     return s;
 }
 
-std::string containerOf(const std::string& b) {
-    const auto at = [&](size_t i) { return i < b.size() ? static_cast<unsigned char>(b[i]) : 0; };
-    if (b.rfind("ID3", 0) == 0 || (at(0) == 0xFF && (at(1) & 0xF0) == 0xF0)) return "packed audio";
-    if (at(0) == 0x47) return "mpeg-ts";
-    if (b.size() > 8 && (b.substr(4, 4) == "ftyp" || b.substr(4, 4) == "styp" || b.substr(4, 4) == "moof")) return "fmp4";
-    return "unknown";
+std::string segmentContainer(const AudioFormat& f, bool id3) {
+    if (f.container == "mpeg-ts") return "mpeg-ts";
+    if (f.container == "mp4") return "fmp4";
+    return !f.container.empty() || (id3 && f.other.empty()) ? "packed audio" : "unknown";
+}
+
+// What was declared, what the data shows, and whether they fit. Three kinds of statement are kept
+// apart: declarations of the server or playlist, facts read from the data, and conclusions.
+struct Declared { std::string source, label, value; Claim claim; bool hint = false; };
+// Why the codec could not be observed. `beyond` marks what this program or a browser cannot do at all.
+struct Obstacle { std::string reason, note; bool beyond = false; };
+
+std::string formatName(const std::string& codec, const std::string& container) {
+    static const std::vector<std::pair<std::string, std::string>> names = {{"aac", "AAC"}, {"mp3", "MP3"}, {"mp2", "MP2"}, {"mp1", "MP1"}, {"ac-3", "AC-3"}, {"e-ac-3", "E-AC-3"},
+        {"opus", "Opus"}, {"vorbis", "Vorbis"}, {"flac", "FLAC"}, {"speex", "Speex"}, {"adts", "ADTS"}, {"loas", "LOAS"}, {"mpeg audio", "plain MPEG frames"}, {"ogg", "Ogg"},
+        {"mpeg-ts", "MPEG-TS"}, {"mp4", "MP4"}};
+    const auto name = [&](const std::string& k) { for (const auto& [a, b] : names) if (a == k) return b; return k; };
+    if (codec.empty()) return container.empty() ? "" : name(container);
+    return name(codec) + (container.empty() || container == codec ? "" : " in " + name(container));
+}
+const char* verdictName(Verdict v) { return v == Verdict::Match ? "match" : v == Verdict::Mismatch ? "mismatch" : "unverified"; }
+
+json audioJson(Run& run, const AudioFormat& f, const std::vector<Declared>& declared, const HttpResponse& head, const std::string& encrypted, Obstacle why = {}, bool opened = false) {
+    const std::string other = f.other == "text" ? "text" : "a " + f.other, seen = f.other.empty() ? formatName(f.codec, f.container) : other;
+    json list = json::array(), conflicts = json::array(), inferred = json::array();
+    bool claimed = false, fits = false;
+    std::vector<std::string> wrong;
+    const auto conflict = [&](const char* field, const std::string& source, const std::string& message, bool hint) {
+        conflicts.push_back({{"field", field}, {"source", source}, {"hint", hint}, {"message", message}});
+        if (hint) return;
+        run.warn(message);
+        if (std::find(wrong.begin(), wrong.end(), field) == wrong.end()) wrong.push_back(field);
+    };
+    for (const auto& d : declared) {
+        if (d.value.empty()) continue;
+        const Verdict v = judge(d.claim, f);
+        list.push_back({{"field", "format"}, {"source", d.source}, {"label", d.label}, {"value", d.value}, {"kind", d.hint ? "hint" : "declaration"},
+                        {"means", formatName(d.claim.codec, d.claim.container)}, {"verdict", v == Verdict::None ? json(nullptr) : json(verdictName(v))}});
+        if (!d.hint) claimed = claimed || v != Verdict::None;
+        if (!d.hint) fits = fits || v == Verdict::Match;
+        if (v == Verdict::Mismatch) conflict("format", d.source, d.label + (d.hint ? " suggests " : " says ") + d.value + ", but the data is " + seen + ".", d.hint);
+    }
+    // Numbers the server advertises. HLS BANDWIDTH is a peak with overhead, so it is not compared.
+    const auto number = [](const std::string& s) { const double v = std::strtod(s.c_str(), nullptr); return v > 0 && v < 1e6 ? v : 0; };
+    double kbps = number(head.header("icy-br")), rate = number(head.header("icy-sr")), channels = 0;
+    const std::string info = head.header("ice-audio-info");
+    for (size_t i = 0; i < info.size();) {
+        const size_t e = std::min(info.find_first_of(";,", i), info.size());
+        const std::string kv = lower(trim(std::string_view(info).substr(i, e - i)));
+        const size_t q = kv.find('=');
+        i = e + 1;
+        if (q == std::string::npos) continue;
+        const std::string k = kv.substr(0, q), v = kv.substr(q + 1);
+        const auto ends = [&](std::string_view t) { return k.size() >= t.size() && k.compare(k.size() - t.size(), t.size(), t) == 0; };
+        if (ends("samplerate")) rate = number(v);
+        else if (ends("channels")) channels = number(v);
+        else if (ends("bitrate") && kbps == 0) kbps = number(v);
+    }
+    const auto whole = [](double v) { return std::to_string(static_cast<long long>(std::lround(v))); };
+    const bool aac = f.codec == "aac";
+    // ADTS names only the AAC core. A declared rate of twice the core is how HE-AAC looks from outside.
+    const bool core = aac && f.container != "mp4" && f.sample_rate > 0 && f.sample_rate <= 24000;
+    bool he = core && rate == 2 * f.sample_rate;
+    std::string basis = he ? "the server declares twice the sample rate of the AAC core" : "";
+    for (const auto& d : declared) {
+        const std::string v = lower(d.value);
+        if (core && !he && (v.find("mp4a.40.5") != std::string::npos || v.find("mp4a.40.29") != std::string::npos || v.rfind("audio/aacp", 0) == 0)) { he = true; basis = d.label + " says " + d.value; }
+    }
+    if (he) inferred.push_back({{"field", "profile"}, {"value", "HE-AAC, played at " + std::to_string(2 * f.sample_rate) + " Hz"}, {"basis", basis + ", and the core runs at " + std::to_string(f.sample_rate) + " Hz"}});
+    const std::string caveat = core && !he ? "The sample rate and channels describe the AAC core. HE-AAC would play at " + std::to_string(2 * f.sample_rate) + " Hz, possibly in stereo, and these headers do not show it." : "";
+    // A number is compared only with one that was observed. What HE-AAC adds to the core is a conclusion, so it verifies nothing.
+    const auto compare = [&](const char* field, const char* label, double said, const char* unit, double real, bool comparable, bool same, const std::string& message) {
+        if (said <= 0) return;
+        const Verdict v = !f.codec_certain || real <= 0 || !comparable ? Verdict::Unverified : same ? Verdict::Match : Verdict::Mismatch;
+        list.push_back({{"field", field}, {"source", "server headers"}, {"label", label}, {"value", whole(said) + unit}, {"kind", "declaration"}, {"means", ""}, {"verdict", verdictName(v)}});
+        if (v == Verdict::Mismatch) conflict(field, "server headers", message, false);
+    };
+    compare("sample_rate", "The server's sample rate", rate, " Hz", f.sample_rate, !(he && rate != f.sample_rate) && f.codec != "opus", rate == f.sample_rate,
+            "The server declares " + whole(rate) + " Hz, but the data is " + std::to_string(f.sample_rate) + " Hz.");
+    const bool ps = he && f.channels == 1 && channels == 2;
+    if (ps) inferred.push_back({{"field", "channels"}, {"value", "stereo through HE-AAC v2"}, {"basis", "the server declares 2 channels and the core has 1"}});
+    compare("channels", "The server's channels", channels, "", f.channels, !(core && f.channels == 1 && channels == 2), channels == f.channels,
+            "The server declares " + whole(channels) + " channels, but the data has " + std::to_string(f.channels) + ".");
+    // A short sample of a variable bitrate says little, so only clear differences count.
+    const double real = f.header_kbps > 0 ? f.header_kbps : f.seconds >= 0.9 ? f.kbps : 0;
+    compare("bitrate", "The server's bitrate", kbps, " kbps", real, true, std::fabs(real - kbps) <= kbps * (f.header_kbps > 0 ? 0.05 : 0.3),
+            "The server declares " + whole(kbps) + " kbps, but the data runs at " + (f.header_kbps > 0 ? "" : "about ") + whole(real) + " kbps.");
+
+    if (f.codec_certain) why = {};
+    else if (!encrypted.empty() && !opened) why = {"encrypted", "The segments are encrypted (" + encrypted + "), so the format cannot be read." + (why.note.empty() ? "" : " " + why.note), true};
+    else if (!f.other.empty()) why = {"not_audio", "The data is not audio. It looks like " + other + "."};
+    else if (!why.reason.empty()) {}
+    else if (f.container.empty()) why = {"unrecognized", "The data that was read does not show a known format."};
+    else if (f.codec.empty()) why = {"container_only", "The container was recognized, but the data that was read does not name the audio codec."};
+    else if (f.frames > 0) why = {"too_short", "Too few frames were read to be sure of the format."};
+    else why = {"label_only", "The container says " + formatName(f.codec, "") + ", but no audio frames were in the data that was read."};
+    // The format is confirmed only by the audio itself. A fitting container, a hint or a hidden header is no confirmation.
+    const char* result = !wrong.empty() ? "mismatch" : f.codec_certain ? (fits ? "match" : "undeclared") : why.beyond ? "unsupported" : claimed ? "unverified" : "insufficient";
+    const auto some = [](double v) { return v > 0 ? json(std::round(v * 10) / 10) : json(nullptr); };
+    return {{"result", result}, {"reason", why.reason.empty() ? json(nullptr) : json(why.reason)}, {"note", why.note.empty() ? caveat : why.note}, {"mismatched", wrong},
+            {"format", formatName(f.codec, f.container)}, {"encrypted", encrypted.empty() ? json(nullptr) : json(encrypted)}, {"track", nullptr},
+            {"detected", {{"codec", f.codec}, {"container", f.container}, {"profile", f.profile}, {"core_only", core}, {"sample_rate", some(f.sample_rate)}, {"channels", some(f.channels)},
+                          {"header_kbps", some(f.header_kbps)}, {"measured_kbps", f.seconds >= 0.2 ? some(f.kbps) : json(nullptr)}, {"measured_seconds", some(f.seconds)},
+                          {"frames", f.frames}, {"video", f.video}, {"evidence", f.evidence},
+                          {"confidence", f.codec_certain ? "confirmed" : f.container.empty() ? "unavailable" : "heuristic"}}},
+            {"declared", list}, {"declared_kbps", some(kbps)}, {"declared_sample_rate", some(rate)}, {"declared_channels", some(channels)},
+            {"headers_hidden", head.headers_hidden}, {"inferred", inferred}, {"conflicts", conflicts}};
+}
+
+std::string hintText(const std::string& url) {  // the part of an address that names a format
+    const Claim c = hintFromUrl(url);
+    return formatName(c.codec, c.container);
+}
+
+Obstacle unreadable(const Error& e, const std::string& what) {
+    return {e.code == ErrorCode::BrowserBlocked ? "browser_blocked" : "unreadable", what + " could not be read, so the audio format was not checked. " + e.message, e.code == ErrorCode::BrowserBlocked};
+}
+
+struct SegmentRead {
+    Error error;
+    int exchange = -1;
+    HttpResponse response;
+    AudioFormat format, raw;  // raw: before any decryption
+    std::string uri, key_method, plain;
+    KeyCheck key;
+    Error init_error;         // the initialization section was needed and could not be read
+    bool elsewhere = false;   // another part of the file arrived than the playlist names
+    bool attempted = false, decrypted = false, iv_fits = true;
+};
+
+std::string decodeBase64(std::string_view s) {
+    std::string out;
+    unsigned v = 0;
+    int bits = 0;
+    for (char c : s) {
+        const size_t i = std::string_view("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/").find(c);
+        if (i == std::string_view::npos) break;
+        v = (v << 6 | static_cast<unsigned>(i)) & 0xFFFFFF;
+        if ((bits += 6) >= 8) out += static_cast<char>(v >> (bits -= 8) & 255);
+    }
+    return out;
+}
+
+// Asks for an ordinary key the way a player does. When any other key system is named, nothing is asked for:
+// licenses are not this program's business. The key itself is returned only to the caller.
+std::string readKey(Run& run, const Playlist& p, const Segment& seg, const std::string& playlist_url, bool named, KeyCheck& check) {
+    const KeyTag* key = nullptr;
+    check.state = "not_checked";
+    const auto other = [](const KeyTag& k) { return keySystem(k.format).id != "identity"; };
+    if (named || std::any_of(p.keys.begin(), p.keys.end(), other)) { check.note = "A key system other than a plain key is named, so no key was asked for."; return {}; }
+    for (int i : seg.keys) key = &p.keys[static_cast<size_t>(i)];
+    if (!key || key->uri.empty()) { check.note = "The playlist gives no key address."; return {}; }
+    if (key->method != "AES-128" && key->method != "SAMPLE-AES" && key->method != "SAMPLE-AES-CTR") { check.note = "The method is not known, so no key was asked for."; return {}; }
+    if (lower(key->uri.substr(0, 5)) == "data:") {
+        const size_t at = key->uri.find(";base64,");
+        std::string k = at == std::string::npos ? "" : decodeBase64(std::string_view(key->uri).substr(at + 8));
+        check.state = k.size() == 16 ? "accessible" : "unusable";
+        check.note = k.size() == 16 ? "The key is embedded in the playlist." : "The playlist embeds something that is not a 16 byte key.";
+        return k.size() == 16 ? k : "";
+    }
+    Url base, u;
+    if (parseUrl(playlist_url, base) || resolveUrl(base, key->uri, u)) { check.note = "The key address is not a web address."; return {}; }
+    if (run.cancelled()) return {};
+    HttpRequest q;
+    q.url = u.str();
+    q.headers = {{"Accept", "*/*"}};
+    q.max_body = 4096;
+    const FetchResult r = run.get("Decryption key", q, &check.exchange, true);
+    check.status = r.response.status;
+    const Error e = httpError(r.response);
+    if (e.code == ErrorCode::BrowserBlocked) { check.state = "browser_blocked"; check.note = "The browser does not let this page ask for the key."; }
+    else if (check.status == 401 || check.status == 407) { check.state = "authorization_required"; check.note = "The key server asks for a login. That is access control, not DRM by itself."; }
+    else if (check.status == 403) { check.state = "refused"; check.note = "The key server refused the request. That can be a token, a region or an account rule, and is not DRM by itself."; }
+    else if (e && e.code != ErrorCode::TooLarge) { check.state = "unreachable"; check.note = "The key could not be read. " + e.message; }
+    else if (r.response.body.size() != 16) { check.state = "unusable"; check.note = "The address answered, but not with a 16 byte key."; }
+    else { check.state = "accessible"; check.note = "The address answered with 16 bytes. Only a successful decryption shows that they are the key."; return r.response.body; }
+    return {};
+}
+
+bool startsRight(std::string_view d, const AudioFormat& f) { return d.substr(0, 3) == "ID3" || (f.codec_certain && f.evidence.find(" from byte ") == std::string::npos); }
+
+SegmentRead readNewestSegment(Run& run, const Playlist* master, const Playlist& p, const std::string& playlist_url, const char* label, bool with_key) {
+    SegmentRead s;
+    if (p.segments.empty()) { s.error = {ErrorCode::UnexpectedShape, "The playlist has no usable segments."}; return s; }
+    const Segment& seg = p.segments.back();
+    s.uri = seg.uri;
+    s.key_method = seg.key_method;
+    Url base, u;
+    if (parseUrl(playlist_url, base) || resolveUrl(base, seg.uri, u)) { s.error = {ErrorCode::InvalidInput, "The segment address is not usable."}; return s; }
+    const long long from = seg.range_from;
+    const auto read = [&](const std::string& name, long long bytes) {
+        HttpRequest q;
+        q.url = u.str();
+        const long long size = seg.range_length > 0 ? std::min(seg.range_length, bytes) : bytes;
+        q.headers = {{"Accept", "*/*"}, {"Range", "bytes=" + std::to_string(from) + "-" + std::to_string(from + size - 1)}};  // iHeart ignores Range, so the read is also capped
+        q.max_body = static_cast<size_t>(bytes) + 48 * 1024;
+        q.enough = [bytes](const HttpResponse& r) { return r.body.size() >= static_cast<size_t>(bytes) && parseId3(r.body).complete; };
+        return run.get(name, q, &s.exchange).response;
+    };
+    s.key.state = seg.keys.empty() ? "not_applicable" : "not_checked";
+    s.response = read(label, 16384);
+    if ((s.error = httpError(s.response))) return s;
+    // A server that ignores the range, or a browser that cannot ask for one, sends the start of the file. That is an earlier segment.
+    s.elsewhere = from > 0 && s.response.status != 206;
+    s.raw = s.format = detectAudio(s.response.body);
+    // Encrypted bytes can look like the start of something. Only a full run of audio frames counts as readable.
+    const bool whole = seg.key_method.rfind("AES-", 0) == 0;
+    if (whole && !s.raw.codec_certain) s.raw = s.format = {};
+    // An earlier part can be open while the newest one is encrypted, so it does not show that the newest one is open.
+    const bool open_start = s.elsewhere && !seg.keys.empty() && s.raw.codec_certain;
+    if (open_start) s.raw = s.format = {};
+    // Read before any key is asked for, because it can name a DRM system.
+    HttpResponse init_data;
+    bool init_read = false;
+    const auto readInit = [&] {
+        Url v;
+        if (init_read || seg.map_uri.empty() || run.cancelled() || resolveUrl(base, seg.map_uri, v)) return;
+        init_read = true;
+        HttpRequest m;
+        m.url = v.str();
+        m.headers = {{"Accept", "*/*"}};
+        const size_t most = seg.map_length > 0 ? static_cast<size_t>(std::min(seg.map_length, 256LL * 1024)) : 256 * 1024;
+        if (seg.map_length > 0) m.headers.push_back({"Range", "bytes=" + std::to_string(seg.map_from) + "-" + std::to_string(seg.map_from + static_cast<long long>(most) - 1)});
+        m.max_body = most + 48 * 1024;
+        m.enough = [most](const HttpResponse& r) { return r.body.size() >= most; };
+        init_data = run.get("Initialization segment", m).response;
+        s.init_error = httpError(init_data);
+        if (!s.init_error && seg.map_from > 0 && init_data.status != 206) s.init_error = {ErrorCode::UnexpectedShape, "The server sent another part of the file."};
+        if (s.init_error) init_data.body.clear();
+    };
+    if (!seg.keys.empty()) readInit();
+    const auto adopt = [&](const AudioFormat& f) {
+        for (const auto& id : f.protection.systems)
+            if (auto& all = s.raw.protection.systems; std::find(all.begin(), all.end(), id) == all.end()) all.push_back(id);
+    };
+    if (init_read && !s.raw.codec_certain) adopt(detectAudio(init_data.body));
+    const auto drm = [](const std::string& id) { const KeySystem k = keySystem(id); return k.id != "common"; };
+    const bool named = std::any_of(s.raw.protection.systems.begin(), s.raw.protection.systems.end(), drm) ||
+                       (master && std::any_of(master->session_keys.begin(), master->session_keys.end(), [](const KeyTag& k) { return keySystem(k.format).id != "identity"; }));
+    std::string key;
+    if (with_key && !seg.keys.empty() && !s.raw.codec_certain) key = readKey(run, p, seg, playlist_url, named, s.key);
+    else if (with_key && !seg.keys.empty() && !whole) readKey(run, p, seg, playlist_url, named, s.key);  // only whether it is available
+    else if (!seg.keys.empty()) { s.key.state = "not_checked"; s.key.note = "The data is readable without the key."; }
+    std::string iv;
+    const auto open = [&] {
+        s.attempted = true;
+        iv = segmentIv(p.keys[static_cast<size_t>(seg.keys.front())], seg.sequence >= 0 ? seg.sequence : p.segment_total - 1);
+        const bool usable = !iv.empty();
+        s.plain = aesCbcDecrypt(s.response.body, key, usable ? iv : std::string(16, '\0'));
+        s.format = detectAudio(s.plain);
+        s.iv_fits = usable && (s.format.certain ? startsRight(s.plain, s.format) || s.format.container == "mp4" || s.format.container == "mpeg-ts" : true);
+        if (!s.format.certain && s.plain.size() > 188) {  // a wrong IV spoils only the first block, which is all of a transport stream's first packet
+            s.format = detectAudio(std::string_view(s.plain).substr(188));
+            s.iv_fits = false;
+        }
+        if (!s.format.certain) { s.format = {}; s.plain.clear(); s.iv_fits = true; }
+        if (s.elsewhere) s.iv_fits = true;  // the IV belongs to another place, so the start says nothing about it
+    };
+    const bool use_key = !key.empty() && seg.key_method == "AES-128" && !open_start;
+    if (use_key) open();
+    // With video, the first 16 KB often hold no sound. The program map promises some, so more is read once.
+    if (s.format.container == "mpeg-ts" && !s.format.codec.empty() && !s.format.codec_certain && !s.format.protection.scrambled && s.response.body.size() >= 16384 && !run.cancelled()) {
+        const int first = s.exchange;
+        HttpResponse more = read("More of the segment", 512 * 1024);
+        if (!httpError(more) && more.body.size() > s.response.body.size()) {
+            s.response = std::move(more);
+            if (use_key) open();
+            else s.raw = s.format = detectAudio(s.response.body);
+        } else s.exchange = first;
+    }
+    if (s.format.needs_init) readInit();
+    if (s.format.needs_init && !init_data.body.empty()) {
+        AudioFormat init = detectAudio(init_data.body);
+        if (s.attempted && init.container != "mp4") init = detectAudio(aesCbcDecrypt(init_data.body, key, iv));  // it can be encrypted like the segments
+        if (init.container == "mp4") {
+            for (const auto& id : s.format.protection.systems)
+                if (auto& all = init.protection.systems; std::find(all.begin(), all.end(), id) == all.end()) all.push_back(id);
+            s.format = init;
+            if (!s.attempted) s.raw = init;
+        }
+    }
+    // Random bytes do not turn into a program map or MP4 boxes, so these prove the key as well. They do not prove the audio.
+    s.decrypted = s.attempted && (s.format.codec_certain || s.format.container == "mp4" || (s.format.container == "mpeg-ts" && (s.format.video || !s.format.codec.empty())));
+    if (s.decrypted) s.format.evidence = "after decryption, " + s.format.evidence;
+    return s;
+}
+
+// Players take the sound of such a variant from its own playlist, so that is what has to be observed.
+SegmentRead readAudioTrack(Run& run, Stream& st) {
+    SegmentRead s;
+    Url base, u;
+    if (parseUrl(st.master_url, base) || resolveUrl(base, st.track->uri, u)) { s.error = {ErrorCode::InvalidInput, "The address of the audio track is not usable."}; return s; }
+    if (run.cancelled()) { s.error = {ErrorCode::Cancelled, "Cancelled."}; return s; }
+    HttpRequest q;
+    q.url = u.str();
+    q.headers = {{"Accept", "*/*"}};
+    const FetchResult r = run.get("Audio track playlist", q, &s.exchange);
+    if ((s.error = httpError(r.response))) return s;
+    const Playlist p = parsePlaylist(r.response.body);
+    if (!p.valid || p.master || r.response.truncated) { s.error = {ErrorCode::UnexpectedShape, "The audio track address did not return a media playlist."}; return s; }
+    st.track_list = p;
+    return readNewestSegment(run, &st.master, p, r.final_url, "Newest audio track segment (start only)", true);
+}
+
+void keepProtection(Stream& st, const SegmentRead& s) {
+    st.seen.raw = s.raw;
+    st.seen.read = !s.error;
+    st.seen.decrypted = s.decrypted;
+    st.seen.heard = s.format.codec_certain;
+    st.seen.iv_fits = s.iv_fits;
+    st.seen.attempted = s.attempted;
+    st.seen.key = s.key;
+    st.seen.headers_hidden = s.response.headers_hidden;
+    if (s.key.state == "browser_blocked") st.seen.by_browser = true;
+    if (!s.error) {
+        if (s.init_error && !s.format.codec_certain) {
+            st.seen.blocked = "The initialization section could not be read. " + s.init_error.message;
+            if (s.init_error.code == ErrorCode::BrowserBlocked) st.seen.by_browser = true;
+        }
+        return;
+    }
+    st.seen.blocked = "The newest audio segment could not be read, so protection in the data was not checked. " + s.error.message;
+    st.seen.by_browser = s.error.code == ErrorCode::BrowserBlocked;
+}
+
+const char* const kElsewhere = "The start of the file arrived, not the newest part that the playlist names. Some servers do that, and a web page cannot ask for a part.";
+
+json segmentAudio(Run& run, const Stream& st, const SegmentRead& s, Obstacle why = {}) {
+    const std::string type = s.response.header("content-type"), hint = hintText(s.uri);
+    if (why.reason.empty() && s.init_error && !s.format.codec_certain) why = unreadable(s.init_error, "The initialization section");
+    if (why.reason.empty() && s.elsewhere && !s.key_method.empty() && !s.decrypted) why.note = kElsewhere;
+    else if (why.reason.empty() && !s.key_method.empty()) why.note = s.decrypted ? "" : s.attempted ? "The key was read, but it did not make known audio out of the data." : s.key.note;
+    return audioJson(run, s.format, {{"codecs", "The master playlist", st.codecs, claimFromCodecs(st.codecs)}, {"segment_type", "The segment's Content-Type", type, claimFromContentType(type)},
+                                     {"url", "The segment address", hint, hintFromUrl(s.uri), true}}, s.response, s.key_method, std::move(why), s.decrypted);
 }
 
 void inspectSegment(Run& run, Stream& st) {
     if (st.media.segments.empty()) return;
-    Url base, u;
-    if (parseUrl(st.media_url, base) || resolveUrl(base, st.media.segments.back().uri, u)) {
-        st.doc["segment"] = {{"error", toJson(Error{ErrorCode::InvalidInput, "The segment address is not usable."})}};
+    const SegmentRead main = readNewestSegment(run, &st.master, st.media, st.media_url, "Newest segment (start only)", !st.track);
+    if (!st.track) keepProtection(st, main);
+    if (st.track) {
+        SegmentRead a = readAudioTrack(run, st);
+        keepProtection(st, a);
+        if (a.error) {
+            st.doc["audio"] = segmentAudio(run, st, a, unreadable(a.error, "The sound is in a separate track that"));
+            run.warn(st.doc["audio"]["note"]);
+        } else {
+            a.format.video = main.format.video;
+            st.doc["audio"] = segmentAudio(run, st, a);
+        }
+        st.doc["audio"]["track"] = {{"name", st.track->name}, {"language", st.track->language}, {"url", redact(st.track->uri)}, {"exchange", a.exchange < 0 ? json(nullptr) : json(a.exchange)}, {"error", toJson(a.error)}};
+    }
+    if (main.error) {
+        st.doc["segment"] = {{"error", toJson(main.error)}, {"exchange", main.exchange < 0 ? json(nullptr) : json(main.exchange)}};
+        if (!st.track) st.doc["audio"] = segmentAudio(run, st, main, unreadable(main.error, "The newest segment"));
         return;
     }
-    HttpRequest q;
-    q.url = u.str();
-    q.headers = {{"Accept", "*/*"}, {"Range", "bytes=0-16383"}};  // iHeart ignores Range, so the read is also capped
-    q.max_body = 64 * 1024;
-    q.enough = [](const HttpResponse& r) { return r.body.size() >= 8192 && parseId3(r.body).complete; };
-    int x = -1;
-    const FetchResult r = run.get("Newest segment (start only)", q, &x);
-    if (const Error e = httpError(r.response)) { st.doc["segment"] = {{"error", toJson(e)}, {"exchange", x}}; return; }
-    const Id3Info id3 = parseId3(r.response.body);
-    const std::string box = containerOf(r.response.body);
-    st.doc["segment"] = {{"error", nullptr}, {"exchange", x}, {"container", box},
+    if (!st.track) st.doc["audio"] = segmentAudio(run, st, main);
+    if (main.elsewhere) run.warn(kElsewhere);
+    const Id3Info id3 = main.elsewhere ? Id3Info{} : parseId3(main.plain.empty() ? main.response.body : main.plain);  // tags of an earlier part are not from the newest segment
+    const std::string box = segmentContainer(main.format, id3.present);
+    st.doc["segment"] = {{"error", nullptr}, {"exchange", main.exchange}, {"container", box},
         {"id3", {{"present", id3.present}, {"complete", id3.complete}, {"tags", id3.tags}, {"frames", id3.frames}, {"title", id3.title},
                  {"artist", id3.artist}, {"album", id3.album}, {"url_text", redact(id3.url_text)},
                  {"timestamp_90khz", id3.timestamp90k ? json(*id3.timestamp90k) : json(nullptr)}}}};
-    Source s = id3Source(id3, x);
-    if (!id3.present && box != "packed audio") s.note = "ID3 inspection covers packed audio segments. This segment is " + box + ".";
+    Source s = id3Source(id3, main.exchange);
+    if (main.elsewhere) s.note = std::string(kElsewhere) + " So its tags were not used.";
+    else if (!id3.present && box == "unknown" && main.key_method.rfind("AES-", 0) == 0) s.note = "The segment is encrypted, so tags in it cannot be read.";
+    else if (!id3.present && box != "packed audio") s.note = "ID3 inspection covers packed audio segments. This segment is " + box + ".";
     st.sources.insert(st.sources.begin(), std::move(s));
 }
 
-HttpRequest streamRequest(const std::string& url) {
+HttpRequest streamRequest(const std::string& url, bool audio = false) {
     HttpRequest q;
     q.url = url;
     q.headers = {{"Accept", "*/*"}, {"Icy-MetaData", "1"}};
-    q.enough = [](const HttpResponse& r) {
+    q.enough = [audio](const HttpResponse& r) {
         const std::string ct = lower(r.header("content-type"));
         const bool list = r.body.rfind("#EXT", 0) == 0 || lower(r.body.substr(0, 16)).find("[playlist]") != std::string::npos ||
-                          ct.find("mpegurl") != std::string::npos || ct.find("scpls") != std::string::npos;
+                          ct.find("mpegurl") != std::string::npos || ct.find("scpls") != std::string::npos || r.body.substr(0, 1024).find("<MPD") != std::string::npos;
         if (list) return false;
         const long long mi = std::strtoll(r.header("icy-metaint").c_str(), nullptr, 10);
         if (mi <= 0 || mi > 262144) return r.body.size() >= 16384;
         if (r.body.size() >= 1024 * 1024) return true;
+        if (audio && r.body.size() < 16384) return false;
         const IcyInfo i = parseIcy(r.body, static_cast<size_t>(mi));
         return !i.stream_title.empty() || i.blocks >= 3;
     };
     return q;
 }
 
-Stream inspectStream(Run& run, const std::string& url, int depth = 0) {
+Stream openStream(Run& run, const std::string& url, int depth = 0) {
     Stream st;
     int x = -1;
-    const FetchResult r = run.get(depth == 0 ? "Stream address" : depth == 1 ? "Playlist entry" : "Nested entry", streamRequest(url), &x);
+    const FetchResult r = run.get(depth == 0 ? "Stream address" : depth == 1 ? "Playlist entry" : "Nested entry", streamRequest(url, run.opt.inspect_audio), &x);
     st.doc = {{"url", redact(url)}, {"final_url", redact(r.final_url)}, {"exchange", x}, {"kind", "unknown"},
-              {"content_type", r.response.header("content-type")}, {"redirects", hopsJson(r.hops)}};
-    if ((st.error = httpError(r.response))) return st;
+              {"content_type", r.response.header("content-type")}, {"redirects", hopsJson(r.hops)}, {"audio", nullptr}};
+    // Without data there is no verdict. The section says so where a reader could take silence for a pass.
+    const auto notRead = [&](const Obstacle& why) { if (run.opt.inspect_audio) st.doc["audio"] = segmentAudio(run, st, {}, why); };
+    if ((st.error = httpError(r.response))) {
+        if (st.error.code == ErrorCode::BrowserBlocked) notRead(unreadable(st.error, "The stream"));
+        st.seen.blocked = "The stream could not be read, so its protection is not known. " + st.error.message;
+        st.seen.by_browser = st.error.code == ErrorCode::BrowserBlocked;
+        return st;
+    }
     const std::string& body = r.response.body;
     if (body.empty()) { st.error = {ErrorCode::NoContent, "The address returned no data."}; return st; }
 
@@ -430,6 +856,7 @@ Stream inspectStream(Run& run, const std::string& url, int depth = 0) {
         std::string purl = r.final_url;
         int px = x;
         if (p.master) {
+            st.master = p;
             st.doc["master"] = playlistJson(p, purl);
             Url base, u;
             if (p.variants.empty()) { st.error = {ErrorCode::UnexpectedShape, "The master playlist lists no variants."}; return st; }
@@ -438,8 +865,16 @@ Stream inspectStream(Run& run, const std::string& url, int depth = 0) {
             HttpRequest q;
             q.url = u.str();
             q.headers = {{"Accept", "*/*"}};
+            st.codecs = p.variants[0].codecs;
+            st.master_url = purl;
+            if (const AudioTrack* t = audioTrackFor(p, p.variants[0])) st.track = *t;
             const FetchResult v = run.get("Media playlist", q, &px);
-            if ((st.error = httpError(v.response))) return st;
+            if ((st.error = httpError(v.response))) {
+                notRead(unreadable(st.error, "The media playlist"));
+                st.seen.blocked = "The media playlist could not be read, so protection was not checked. " + st.error.message;
+                st.seen.by_browser = st.error.code == ErrorCode::BrowserBlocked;
+                return st;
+            }
             p = parsePlaylist(v.response.body);
             purl = v.final_url;
             for (const auto& w : p.warnings) run.warn("Media playlist: " + w);
@@ -451,6 +886,11 @@ Stream inspectStream(Run& run, const std::string& url, int depth = 0) {
         if (p.segments.empty()) { st.error = {ErrorCode::UnexpectedShape, "The media playlist has no usable segments."}; return st; }
         st.sources.push_back(manifestSource(p, px));
         if (run.opt.inspect_id3 && !run.cancelled()) inspectSegment(run, st);
+        else {
+            notRead({"not_inspected", "The newest segment was not read, so the audio format was not checked."});
+            st.seen.blocked = "The newest segment was not read, so protection in the data was not checked.";
+            st.seen.key.state = "not_checked";
+        }
         return st;
     }
     const std::string entry = r.response.truncated ? "" : firstPlaylistEntry(body);
@@ -465,13 +905,30 @@ Stream inspectStream(Run& run, const std::string& url, int depth = 0) {
         if (Error e = resolveUrl(base, entry, u)) { st.error = e; return st; }
         run.warn("The address is a playlist file. Its first entry was inspected.");
         const std::string outer = redact(url);
-        st = inspectStream(run, u.str(), depth + 1);
+        st = openStream(run, u.str(), depth + 1);
         st.doc["playlist_url"] = outer;
         return st;
     }
+    st.seen.manifest = readManifest(body);
+    if (st.seen.manifest.dash) { st.error = {ErrorCode::Unsupported, "This is a DASH manifest. Only its protection entries were read; this program does not follow DASH streams."}; return st; }
     const auto& h = r.response;
     const bool icy = !h.header("icy-name").empty() || !h.header("icy-metaint").empty() || !h.header("icy-br").empty();
-    if (icy || ct.rfind("audio/", 0) == 0 || ct == "application/ogg") {
+    const long long every = std::strtoll(h.header("icy-metaint").c_str(), nullptr, 10);
+    const AudioFormat f = detectAudio(withoutIcy(body, every > 0 && every <= 262144 ? static_cast<size_t>(every) : 0));
+    st.seen.raw = f;
+    st.seen.read = true;
+    st.seen.headers_hidden = h.headers_hidden;
+    const auto addAudio = [&] {
+        const std::string type = h.header("content-type"), hint = hintText(url);
+        st.doc["audio"] = audioJson(run, f, {{"content_type", "The server's Content-Type", type, claimFromContentType(type)}, {"url", "The address", hint, hintFromUrl(url), true}}, h, "");
+    };
+    const bool declared = icy || ct.rfind("audio/", 0) == 0 || ct == "application/ogg";
+    if (declared && f.other == "web page") {
+        addAudio();
+        st.error = {ErrorCode::UnexpectedShape, "The server announces audio" + (ct.empty() ? std::string() : " (" + ct + ")") + ", but it sent a web page."};
+        return st;
+    }
+    if (declared || f.certain) {
         st.kind = icy ? "icy" : "audio";
         const long long mi = std::strtoll(h.header("icy-metaint").c_str(), nullptr, 10);
         const IcyInfo i = parseIcy(body, mi > 0 && mi <= 262144 ? static_cast<size_t>(mi) : 0);
@@ -479,7 +936,11 @@ Stream inspectStream(Run& run, const std::string& url, int depth = 0) {
         st.doc["icy"] = {{"name", h.header("icy-name")}, {"genre", h.header("icy-genre")}, {"bitrate", h.header("icy-br")},
                          {"url", h.header("icy-url")}, {"metaint", mi}, {"blocks", i.blocks}, {"empty_blocks", i.empty_blocks},
                          {"stream_title", i.stream_title}, {"stream_url", i.stream_url}, {"raw", redact(clip(i.raw, 4080))}};
+        st.doc["icy"]["encoding"] = i.encoding;
+        if (std::string_view(i.encoding) == "not utf-8") run.warn("The station sends titles that are not UTF-8. They were read as Windows-1252. Programs that expect UTF-8 can show them wrong or fail.");
+        if (std::string_view(i.encoding) == "damaged utf-8") run.warn("A title contained damaged UTF-8.");
         st.doc["bytes_read"] = body.size();
+        if (run.opt.inspect_audio) addAudio();
         Source s;
         s.id = "icy";
         s.label = "ICY metadata";
@@ -490,6 +951,7 @@ Stream inspectStream(Run& run, const std::string& url, int depth = 0) {
             s.state = "song";
             s.confidence = Confidence::Heuristic;
             s.note = "StreamTitle is free text. It may name a show or an ad, and the artist split is a guess.";
+            if (takeTagged(readTaggedIcy(i.stream_title), s) && s.note.empty()) s.note = "Read from the iHeart fields in the title.";
         } else {
             s.note = mi > 0 ? "No StreamTitle arrived in the data that was read."
                    : h.headers_hidden ? "The server does not offer ICY metadata, or does not let web pages see it."
@@ -499,6 +961,19 @@ Stream inspectStream(Run& run, const std::string& url, int depth = 0) {
         return st;
     }
     st.error = {ErrorCode::Unsupported, "The address did not return a playlist or an audio stream" + (ct.empty() ? std::string(".") : " (" + ct + ").")};
+    return st;
+}
+
+Stream inspectStream(Run& run, const std::string& url) {
+    run.access.clear();
+    run.tokens.clear();
+    Stream st = openStream(run, url);
+    ProtectionInput in = std::move(st.seen);
+    in.master = st.master.valid ? &st.master : nullptr;
+    in.media = st.track_list.valid ? &st.track_list : st.media.valid ? &st.media : nullptr;
+    in.access = run.access;
+    in.tokens = run.tokens;
+    st.doc["protection"] = protectionJson(in);
     return st;
 }
 
@@ -603,6 +1078,7 @@ static json metadataBody(Run& run, const Target& t, Stream st, std::string& stat
         }
         run.step("Done", total, total);
     }
+    checkId3Age(run, sources);
     bool different = false;
     const json now = decide(sources, &different);
     if (different)
@@ -829,6 +1305,7 @@ json runMonitor(const Env& env, const std::string& input, const Options& opt) {
     Options quiet = opt;
     quiet.bodies = false;
     quiet.inspect_id3 = false;
+    quiet.inspect_audio = false;
     while (true) {
         if (run.cancelled()) { stopped = "cancelled"; break; }
         if (opt.max_ticks > 0 && ticks >= opt.max_ticks) break;

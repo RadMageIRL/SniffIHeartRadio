@@ -16,6 +16,7 @@ struct Options {
     std::string user_agent;
     NetPolicy policy;
     bool all_endpoints = false;   // also try the alternates the original sniffer probed
+    bool inspect_audio = true;  // read enough of the stream to identify its format
     bool inspect_id3 = true;      // read the start of the newest segment
     bool bodies = true;           // keep response text in the document
     bool player_params = false;   // handshake: also send the web player query string

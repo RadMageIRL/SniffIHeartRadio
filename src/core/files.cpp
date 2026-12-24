@@ -51,10 +51,17 @@ Error writeFileAtomic(const std::string& path, const std::string& data, bool rep
         return {ErrorCode::Io, path + " already exists."};
     }
     fs::rename(tmp, path, ec);
+#ifdef _WIN32
+    // Windows refuses to replace a file that any program has open, even only for reading.
+    for (int i = 0; i < 25 && ec && fs::exists(path) && !fs::is_directory(path); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        fs::rename(tmp, path, ec);
+    }
+#endif
     if (ec) {
         const std::string why = ec.message();
         fs::remove(tmp, ec);
-        return {ErrorCode::Io, "Cannot replace " + path + ": " + why};
+        return {ErrorCode::Io, "Cannot replace " + path + ": " + why + ". Another program may have it open. The old file is unchanged."};
     }
     return {};
 }
