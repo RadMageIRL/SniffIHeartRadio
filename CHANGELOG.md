@@ -2,6 +2,42 @@
 
 This project follows [semantic versioning](https://semver.org/).
 
+## 1.0.0-rc.3
+
+More accurate answers about failed transfers, playlists that are over, AAC profiles and refused certificates.
+
+### Added
+
+- Where a failed transfer ended, how many bytes arrived, and which addresses were tried. The format is still identified when the part that arrived is enough. The result stays a failure.
+- The state of a playlist: live, growing event, stalled, probably a recording, probably the end of a stopped stream, or contradictory. Declarations, observations and the conclusion are listed separately.
+- AAC profiles: LOAS configurations, HE-AAC extensions and xHE-AAC are read, and the declared profile is compared with the data. A matching codec family no longer hides a wrong profile.
+- Sample rate and channels of Speex, bass channels and low rates of AC-3 and E-AC-3, and more content types and codec names.
+- Causes of a refused certificate. What the TLS library confirms is kept apart from possible explanations.
+- A warning when a server leaves out the certificate that issued its own and only this computer's store makes the connection work.
+
+### Changed
+
+- A playlist with an end tag is read twice, about one segment duration apart, so these checks take up to 12 seconds longer.
+- JSON has new fields. CSV has two new columns at the end of the stream, now-playing and report tables: `Playlist state` and `Newest segment`. The README lists all changes.
+- The status is `partial` when the newest segment broke off.
+- Building for Windows: the libcurl patch changed, so `scripts/build_curl_windows.sh` has to run again. The build stops with a message when it finds a libcurl from the earlier patch.
+
+### Limits
+
+- The browser edition sees that a transfer broke off, but not why, and nothing about certificates.
+- A cut that a server does not announce cannot be seen. The request is then marked as not verifiable.
+- Missing intermediate certificates are never downloaded.
+- Not tested: Safari, macOS, a Linux computer outside WSL, and a real Raspberry Pi.
+
+### Fixed
+
+- A transfer that broke off was reported with 0 bytes and without a format.
+- The browser edition blamed access rules when a transfer broke off after the server had answered.
+- A connection that ended inside the response headers was reported as an empty answer.
+- The last title of a recording was shown as playing now, and a complete playlist was reported as stalled.
+- Raw E-AC-3 was labeled as AC-3.
+- The README said that every server without its intermediate certificate is refused. Windows accepts it when it already has that certificate.
+
 ## 1.0.0-rc.2
 
 Reports the real audio format of a stream and how it is protected, and fixes wrong now-playing answers found in 1.0.0-rc.1.

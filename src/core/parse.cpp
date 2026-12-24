@@ -422,6 +422,17 @@ Playlist parsePlaylist(std::string_view body) {
             range(trim(val()), "EXT-X-BYTERANGE", seg.range_from, seg.range_length);
         } else if (tag("#EXT-X-ENDLIST")) {
             p.ended = true;
+        } else if (tag("#EXT-X-PLAYLIST-TYPE:")) {
+            const std::string t = trim(val());
+            if (t == "EVENT" || t == "VOD") p.type = t;
+            else warn("EXT-X-PLAYLIST-TYPE is neither EVENT nor VOD.");
+        } else if (tag("#EXT-X-START:")) {
+            const auto a = readAttrs(val());
+            const std::string t = trim(lookup(a, "TIME-OFFSET"));
+            char* end = nullptr;
+            const double at = std::strtod(t.c_str(), &end);
+            if (t.empty() || *end || !(at > -1e9 && at < 1e9)) warn("EXT-X-START has no usable TIME-OFFSET.");
+            else { p.start_offset = at; p.start_precise = lookup(a, "PRECISE") == "YES"; }
         } else if (tag("#EXTINF:")) {
             have_seg = true;
             const std::string_view v = val();
@@ -447,7 +458,7 @@ Playlist parsePlaylist(std::string_view body) {
             if (line.size() > kUri) {
                 warn("An entry with an overlong address was skipped.");
                 have_var = false;
-                if (have_seg) ++p.segment_total;
+                if (have_seg) { ++p.segment_total; p.duration += std::max(0.0, seg.duration); }
                 seg = {};
                 have_seg = false;
             } else if (have_var) {
@@ -466,6 +477,7 @@ Playlist parsePlaylist(std::string_view body) {
                 if (!active.empty()) seg.key_method = p.keys[static_cast<size_t>(active.front())].method;
                 if (p.media_sequence >= 0) seg.sequence = p.media_sequence + p.segment_total;
                 ++p.segment_total;
+                p.duration += std::max(0.0, seg.duration);
                 p.segments.push_back(seg);
                 // The live edge is at the end, so the oldest entries are the ones to drop.
                 if (p.segments.size() >= 2 * kListLimit) p.segments.erase(p.segments.begin(), p.segments.end() - kListLimit);
@@ -477,6 +489,69 @@ Playlist parsePlaylist(std::string_view body) {
     if (have_seg) warn("The last EXTINF has no segment URI.");
     if (p.segments.size() > kListLimit) p.segments.erase(p.segments.begin(), p.segments.end() - kListLimit);
     return p;
+}
+
+void PlaylistWatch::add(const Playlist& p, double at) {
+    Read r;
+    r.first = p.media_sequence >= 0 ? p.media_sequence : 0;  // RFC 8216: without the tag it is 0
+    r.count = p.segment_total;
+    r.duration = p.duration;
+    r.ended = p.ended;
+    if (!p.segments.empty()) {  // only the file name, because the rest can carry a new token each time
+        const std::string u = p.segments.back().uri.substr(0, p.segments.back().uri.find_first_of("?#"));
+        r.last = u.substr(u.rfind('/') + 1);
+    }
+    if (reads++ == 0) { start = r; began_ = at; }
+    else if (r.first < end.first) went_back = true;
+    end = std::move(r);
+    seconds = at - began_;
+}
+
+Lifecycle lifecycleOf(const Playlist& p, const PlaylistWatch& w) {
+    Lifecycle l;
+    const bool changed = w.changed(), kept = w.reads > 1 && !changed;
+    const long long first = std::max(0LL, p.media_sequence);
+    const double piece = p.segment_total > 0 ? p.duration / static_cast<double>(p.segment_total) : 0;
+    const double wait = std::max(piece, static_cast<double>(std::max(0LL, p.target_duration)));
+    const auto odd = [&](const char* text) { l.contradictions.push_back(text); };
+    if (w.start.ended && changed) odd("The playlist is marked as complete, but it changed between two reads.");
+    if (p.type == "VOD" && !p.ended) odd("The playlist says VOD, which never changes, but it has no end tag.");
+    if (p.type == "VOD" && !w.start.ended && changed) odd("The playlist says VOD, which never changes, but it changed between two reads.");
+    if (p.type == "EVENT" && w.moved()) odd("The playlist says EVENT, which keeps every segment, but old segments were removed.");
+    if (!l.contradictions.empty()) {
+        l.state = "contradictory";
+        l.basis = changed ? "observed" : "declared";
+        l.note = "What the playlist declares does not fit together, or does not fit what it did.";
+        return l;
+    }
+    if (!p.ended) {
+        const bool stalled = kept && wait > 0 && w.seconds > 3 * wait;
+        const bool event = p.type == "EVENT";
+        if (stalled) { l.state = "stalled"; l.basis = "observed"; l.note = "The playlist has no end tag, but no new segment arrived for more than three segment durations."; }
+        else if (event || w.grew()) {
+            l.state = "event";
+            l.basis = w.grew() ? "observed" : "declared";
+            l.note = w.grew() ? "New segments were added and none was removed." : "The playlist says EVENT. Growth was not observed.";
+        } else {
+            l.basis = changed ? "observed" : "declared";
+            l.note = changed ? "The list of segments moved on." : "The playlist has no end tag. Movement was not observed.";
+        }
+        return l;
+    }
+    l.over = true;
+    l.basis = "inferred";
+    if (first > 1 && p.type != "VOD") {
+        l.state = "final_window";
+        l.note = "The playlist is marked as complete, and its first segment has number " + std::to_string(first) + ". It is probably the last part of a stream that has stopped.";
+    } else if (!p.type.empty() || (kept && w.seconds >= wait)) {
+        l.state = "recording";
+        l.note = "The playlist is marked as complete" + std::string(p.type.empty() ? "" : " and says " + p.type) + (kept ? ", and it did not change between two reads" : "") + ". It is probably a recording.";
+    } else {
+        l.state = "ended";
+        l.basis = "declared";
+        l.note = "The playlist is marked as complete. Whether it is a recording or what is left of a stopped stream is not known.";
+    }
+    return l;
 }
 
 const AudioTrack* audioTrackFor(const Playlist& master, const Variant& v) {

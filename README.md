@@ -15,7 +15,9 @@ It is a diagnostic tool. It does not play, record or store audio.
 - Labels each answer as confirmed, best guess, out of date or unavailable, and names its source.
 - Follows redirects one hop at a time and shows the session tokens a stream hands out, with their values hidden.
 - Reads HLS playlists and classifies segments as song, ad, promo or boundary.
-- Identifies the audio format from the data and compares it with what the server and the playlist declare.
+- Tells live playlists, growing events, recordings and the remains of a stopped stream apart, and points out playlists that contradict themselves.
+- Identifies the audio format and the AAC profile from the data and compares both with what the server and the playlist declare.
+- Says where a failed transfer ended, how much arrived, and why a certificate was refused.
 - Tells ordinary encryption, DRM, logins and expiring tokens apart, with the evidence for each.
 - Measures DNS, connection, TLS and first byte times, and checks that the live edge keeps moving.
 - Watches a station and reports each change.
@@ -23,7 +25,7 @@ It is a diagnostic tool. It does not play, record or store audio.
 
 ## Install
 
-Version 1.0.0-rc.2 is a release candidate.
+Version 1.0.0-rc.3 is a release candidate.
 
 **Windows x64:** unpack the zip and run `SniffIHeartRadio.exe`. It is one file and needs nothing else. Windows 10 version 1903 or later is required for folder names outside your system code page.
 
@@ -35,6 +37,8 @@ Version 1.0.0-rc.2 is a release candidate.
 | Debian 13 x64 (under WSL 2) | Built and tested |
 | Linux ARM64 | Cross-built, and passes the full test suite under QEMU emulation. Not yet run on a Raspberry Pi. No package |
 | macOS | Not tested |
+| Chrome, Edge and Firefox on Windows | Browser edition tested |
+| Safari | Not tested |
 
 ## Command line
 
@@ -211,7 +215,8 @@ A web page can do less than a program:
 | Latency | DNS, connection, TLS, first byte | First byte and total only |
 | Redirects and handshake | Every step | Start and end only, so there is no handshake check |
 | Monitor | Until you stop it | While the tab stays open |
-| Why a connection failed | Named | The browser does not say |
+| Why a connection failed | Named, with the causes of a refused certificate | The browser does not say |
+| Where a transfer broke off | Named, with the reason | After the headers, without a reason |
 | Private address check | Address and DNS result | Address only |
 | Parts of a file (byte ranges) | Yes | No. The answer says so when the start of a file is not the newest part |
 | Audio format and encryption | Yes | Only for servers that let web pages read the data and the key. Otherwise the result is "not supported", never a match |
@@ -232,6 +237,26 @@ Ads, promos, break markers and empty entries have their own labels and are not s
 
 Playlist tags and ID3 tags travel with the audio, so they win over the API. There is one exception: when the stream tags a promo, a song that the API says is still running wins, because some stations tag songs that way. When the tags in the stream disagree with each other, the answer is a best guess. The API follows the web player's timeline, which can differ from the stream by more than a minute.
 
+## Live, recorded or over
+
+A playlist with an end tag is not always a recording, and one without it is not always moving. So `stream.media` keeps three things apart: `declared` is what the playlist says, `observed` is what it did between reads, and `lifecycle` is my conclusion, with its basis (`declared`, `observed` or `inferred`) and a note.
+
+| `lifecycle.state` | Meaning |
+| --- | --- |
+| `live` | No end tag. The basis says whether movement was seen |
+| `event` | Declared as `EVENT`, or segments were added and none was removed |
+| `stalled` | No end tag, and no new segment for more than three segment durations |
+| `recording` | Probably a recording: it has an end tag, and it says `VOD` or `EVENT` or stayed the same while it was watched |
+| `final_window` | Probably the end of a stopped stream: it has an end tag, but its first segment has a high number |
+| `ended` | It has an end tag, and nothing shows which of the two it is |
+| `contradictory` | The declarations do not fit together, or do not fit what the playlist did |
+
+`stream`, `metadata` and `report` read a playlist with an end tag a second time, after about one segment duration (1 to 12 seconds). `latency` and `report` judge by all their samples. A complete playlist is never called stalled.
+
+The titles in a complete playlist are history. They stay in the list of sources with `historical: true` and "out of date", but they are not shown as playing now.
+
+`media.live` still means only that the end tag is missing.
+
 ## Audio format
 
 A server can say one thing and send another. The program keeps three things apart: what is **declared** (content type, ICY headers, `CODECS` in a master playlist, the address), what is **detected** in the data, and what is only **inferred** from the two.
@@ -247,9 +272,60 @@ A server can say one thing and send another. The program keeps three things apar
 
 A declaration alone is never called a match. Each one has its own verdict, and `audio.reason` says what was missing. `audio.detected.confidence` says how sure the detection itself is. When a video stream keeps its sound in a separate track, that track is checked.
 
-It recognizes AAC, MP3, AC-3, E-AC-3, Opus, Vorbis and FLAC, as plain frames or inside MPEG-TS, MP4 and Ogg. AAC frame headers describe only the core, so HE-AAC can play at twice the shown sample rate.
+It recognizes AAC, MP3, AC-3, E-AC-3, Opus, Vorbis, Speex and FLAC, as plain frames or inside MPEG-TS, MP4 and Ogg. AAC can also come in LOAS frames.
+
+### AAC profiles
+
+AAC is a family, and a player that knows AAC LC cannot play xHE-AAC. So the profile has its own verdict in `audio.profile`, and a wrong profile is a mismatch (`mismatched` contains `profile`) even when the family fits.
+
+`detected.profile_basis` says how much the data shows:
+
+| Value | Meaning |
+| --- | --- |
+| `stated` | A decoder configuration names the profile |
+| `extension` | An AAC LC configuration with an HE-AAC extension. Both declarations fit |
+| `core` | Only an AAC LC core is named. HE-AAC could be on top of it without a sign in the headers |
+| `none` | The profile was not in the data that was read |
+
+With `core`, HE-AAC can play at twice the shown sample rate. A declared HE-AAC then stays "not verified", because the headers can neither prove it nor rule it out.
 
 The check reads the start of one segment, or a short piece of a continuous stream. It shows the format at that moment. It does not show that the stream keeps playing.
+
+## When a transfer fails
+
+Each request in `exchanges` has an `outcome`:
+
+| `outcome` | Meaning |
+| --- | --- |
+| `complete` | The whole answer arrived |
+| `sampled` | The program stopped reading on purpose. `stopped_by` says why |
+| `http_error` | The server answered with an error status |
+| `interrupted` | The headers arrived, then the transfer broke off. `interruption` is `short`, `reset`, `timeout` or `unknown` |
+| `incomplete_headers` | The connection ended inside the headers |
+| `no_response` | Nothing arrived. `failed_during` is `name_lookup`, `connect`, `tls` or `request` |
+| `too_large`, `redirect_error`, `blocked`, `browser_blocked`, `cancelled` | What the name says |
+
+`bytes` counts what arrived, also when the transfer failed. A stream that breaks off is still a failure. When the part that arrived is enough to identify the format, the report shows it with `audio.from_partial`, and `stream.partial` says how much there was. An incomplete playlist is not followed. When only the newest segment broke off, the status is `partial`.
+
+One thing cannot be seen: when a server gives no length and simply closes the connection, a complete answer and a cut one look the same. `end_seen` is `false` for such a request, and `null` when the program cannot tell.
+
+`addresses_tried` lists the addresses of the server in the order they were tried. When a dead address delays the connection by a second or more, a warning says so.
+
+### Certificates
+
+A server with a bad certificate is refused before anything is requested. `exchanges[].tls` holds what the TLS library reports: `causes` are confirmed, `possible` are explanations that the program cannot tell apart, and `not_checked` names what was not reached.
+
+| Cause | Meaning |
+| --- | --- |
+| `expired`, `not_yet_valid`, `not_time_valid` | Outside its period of validity |
+| `hostname_mismatch` | Made for another host name |
+| `self_signed`, `untrusted_authority` | Not from an authority this computer trusts |
+| `issuer_not_found` | The chain has a gap. Either the server leaves out an intermediate certificate, or the authority is unknown. Without asking another server these look the same, so both are listed as possible |
+| `revoked`, `bad_signature`, `wrong_purpose`, `distrusted` | As named |
+
+Windows reports every problem of the chain. OpenSSL on Linux stops at the first one, and `first_problem_only` says so. The host name is compared only after the chain passed. A browser does not tell a web page anything about certificates.
+
+The program never downloads a missing intermediate certificate. Such a server is refused, unless Windows already has that certificate. The report then warns that other computers can refuse the server.
 
 ## Encryption and DRM
 
@@ -290,8 +366,9 @@ In practice, encryption is rare on public radio. In December 2026 I looked at 23
 
 ### Reading the results in a script
 
-- **JSON:** the sections `stream.audio` and `stream.protection` are new in 1.0.0-rc.2. All earlier fields are still there with the same meaning, so a script that ignores unknown fields keeps working.
-- **CSV:** the now-playing, stream and report tables end with seven new columns: `Stream format`, `Format result`, `Protection`, `Protection confidence`, `Key systems`, `Key server` and `Audio inspection`. The segment table also has `Encryption` before them. Earlier columns keep their names and positions. A script that expects a fixed number of columns needs a change.
+- **JSON:** the sections `stream.audio` and `stream.protection` came with 1.0.0-rc.2. New in 1.0.0-rc.3 are `stream.partial`, `media.declared`, `media.observed` and `media.lifecycle`, `playlist` in latency results, `audio.profile`, `audio.from_partial`, `detected.profile_basis`, `sources[].historical`, `live_edge.complete`, `segment.partial_bytes`, and in each request `outcome`, `stopped_by`, `interruption`, `failed_during`, `end_seen`, `addresses_tried`, `body_partial` and `tls`. All earlier fields are still there, so a script that ignores unknown fields keeps working.
+- **Different values since 1.0.0-rc.3:** a complete playlist gives no now-playing title and is not `stalled`. `bytes` is no longer 0 after a broken transfer. `mismatched` can contain `profile`, and `declared` can have rows with the field `profile`. The container of raw E-AC-3 is `e-ac-3`, not `ac-3`. A connection that ends inside the headers is a `network` error, not `no_content`.
+- **CSV:** the now-playing, stream and report tables end with seven new columns: `Stream format`, `Format result`, `Protection`, `Protection confidence`, `Key systems`, `Key server` and `Audio inspection`. The segment table also has `Encryption` before them. 1.0.0-rc.3 adds `Playlist state` and `Newest segment` after them. Earlier columns keep their names and positions. A script that expects a fixed number of columns needs a change.
 
 ## About the iHeart endpoints
 
@@ -308,7 +385,11 @@ A normal lookup makes six requests. Please keep monitor intervals reasonable; th
 
 ## Limits
 
-- Certificates are checked, but not whether they were revoked. A server that leaves out an intermediate certificate is refused.
+- Certificates are checked, but not whether they were revoked. Missing intermediate certificates are never downloaded.
+- A cut that the server does not announce cannot be seen. See [When a transfer fails](#when-a-transfer-fails).
+- Whether a playlist is a recording is a conclusion from a short look, not a fact the server states.
+- A playlist with an end tag is read twice, so checking one takes up to 12 seconds longer.
+- AAC frame headers can hide HE-AAC. The profile then stays "not verified".
 - Proxies are not used, because a proxy would hide the real destination from the address check.
 - Private and local addresses are refused unless you pass `--allow-private`.
 - ID3 inspection covers packed audio segments, not MPEG-TS or fMP4.
@@ -336,9 +417,11 @@ This uses the libcurl of MSYS2, which brings OpenSSL and three LGPL libraries (l
 
 ```
 pacman -S patch
-sh scripts/build_curl_windows.sh
+sh scripts/build_curl_windows.sh build/libcurl
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSNIFF_CURL_PREFIX=$PWD/build/libcurl
 ```
+
+The script downloads curl 8.24.0, checks its SHA-256, applies `third_party/curl/no-certificate-fetch.patch` and records the patch in the folder it fills. The patch changed in 1.0.0-rc.3. If the folder holds a libcurl from an earlier version of the patch, the build stops and names the command to run again. The folder name itself does not matter.
 
 **Debian or Ubuntu:**
 
@@ -354,7 +437,7 @@ sh scripts/build_linux.sh build
 | libcurl | 8.24.0 on Windows, 8.14.1 and 7.88.1 on Debian | curl |
 | GCC | 16.1.0 on Windows, 14.2.0 and 12.2.0 on Debian | GPL with runtime exception |
 
-`python scripts/package.py` builds the release archive and its checksum.
+`python scripts/package.py` builds the release archive and its checksum. On Windows, `--curl FOLDER` names the libcurl folder when it is not `build/libcurl`.
 
 ## Design
 

@@ -18,9 +18,12 @@ struct Protection {
 };
 
 struct AudioFormat {
-    std::string container;  // adts, loas, mpeg audio, ac-3, flac, ogg, mpeg-ts, mp4; empty when nothing was recognized
+    std::string container;  // adts, loas, mpeg audio, ac-3, e-ac-3, flac, ogg, mpeg-ts, mp4; empty when nothing was recognized
     std::string codec;      // aac, mp3, mp2, mp1, ac-3, e-ac-3, opus, vorbis, flac, speex; empty when the container does not tell
     std::string profile;    // as written in the data, for example "LC"
+    // How much the data says about an AAC profile. stated: a decoder configuration names it. core: only the AAC core is
+    // named, and HE-AAC could be on top of it. none: the codec has no profile, or no configuration was seen.
+    std::string profile_basis = "none";
     std::string evidence;   // what was seen, for a person to read
     std::string other;      // "web page" or "text" when the data is not audio at all
     int sample_rate = 0, channels = 0, frames = 0;
@@ -35,7 +38,7 @@ struct AudioFormat {
 AudioFormat detectAudio(std::string_view data);
 
 // A declaration such as "audio/aacp" or "mp4a.40.2", reduced to what it claims.
-struct Claim { std::string codec, container; };
+struct Claim { std::string codec = {}, container = {}, profile = {}; };  // profile: of AAC, in the words of AudioFormat
 Claim claimFromContentType(const std::string& type);
 Claim claimFromCodecs(const std::string& codecs);  // the first audio entry of a CODECS list
 Claim hintFromUrl(const std::string& url);         // file extension, else a word such as "aac" in the path
@@ -43,6 +46,8 @@ bool agrees(const Claim& claim, const AudioFormat& seen);
 // What the data says about a claim. Nothing is a match until the codec was observed.
 enum class Verdict { None, Match, Mismatch, Unverified };  // None: the declaration names no format
 Verdict judge(const Claim& claim, const AudioFormat& seen);
+// The same for the profile alone, so that a matching codec family cannot hide a wrong profile. `why` explains an open answer.
+Verdict judgeProfile(const Claim& claim, const AudioFormat& seen, std::string& why);
 
 std::string withoutIcy(std::string_view body, std::size_t metaint);  // the audio with the metadata blocks taken out
 

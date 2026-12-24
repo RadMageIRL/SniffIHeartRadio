@@ -101,6 +101,22 @@ try {
     if (name === 'open.m3u8') await shot('protection-ordinary');
   }
 
+  const life = await serve('accuracy');
+  await open(life);
+  for (const [name, words] of [['recording.m3u8', ['Probably a recording', 'start at 2.5 s (precise)', 'no change in', 'Nothing identified', 'Ended']], ['growing.m3u8', ['Contradictory', '1 added and 0 removed', 'it changed between two reads']], ['live.m3u8', ['Movement was not observed', 'Song 53']],
+    ['window.m3u8', ['Probably the end of a stopped stream']], ['cut.aac', ['bytes arrived before the transfer broke off', 'HTTP 200, interrupted', 'Failed', 'AAC in ADTS']], ['cut-segment.m3u8', ['Broke off after', 'Partly complete']],
+    ['profile-wrong.m3u8', ['Confirmed mismatch: profile', 'which is AAC LC, but the data is xHE-AAC', 'Declared profile: mismatch']], ['certificate', ['Refused, nothing was requested', 'The server may leave out an intermediate certificate.', 'Only the first problem']]]) {
+    await run('stream', 'https://check.example/' + name);
+    const t = await text('#result');
+    check('accuracy: ' + name, words.every((w) => t.includes(w)), words.filter((w) => !t.includes(w)) + ' missing in ' + t);
+    check('accuracy is clean: ' + name, !/\bnull|\bfalse\b|undefined|NaN|\[object/.test(t), t);
+    if (['growing.m3u8', 'certificate', 'profile-wrong.m3u8', 'cut.aac'].includes(name)) { await shot('accuracy-' + name.split('.')[0]); await size(390, 844, true); check(name + ' fits a phone', !(await overflow())); await size(1280, 900); }
+  }
+
+  await js("document.getElementById('result').replaceChildren(); document.querySelector('#kinds input[value=latency]').click(); document.getElementById('target').value='https://check.example/recording.m3u8'; document.getElementById('go').click()");
+  await until("document.querySelector('#result .exports')", 60000);
+  { const t = await text('#result'); check('latency names a complete playlist', t.includes('Probably a recording') && t.includes('No movement, the playlist is complete') && !t.includes('Stalled'), t); }
+
   const brk = await serve('break');
   await theme('dark');
   await open(brk);

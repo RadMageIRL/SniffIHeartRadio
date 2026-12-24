@@ -35,16 +35,20 @@ const Command kCommands[] = {
      "Looks up the station name, market, call letters and stream addresses.\n\n"
      "  --save              Store the confirmed station in the cache shared with RE-MOCT\n"},
     {"metadata", "<station|url>", "Find what is playing, and where that answer comes from",
-     "Reads the segment ID3 tags, the playlist, ICY metadata and the iHeart API, then ranks the answers.\n\n"
+     "Reads the segment ID3 tags, the playlist, ICY metadata and the iHeart API, then ranks the answers.\n"
+     "The titles of a complete playlist are listed as history, not as playing now.\n\n"
      "  --all-endpoints     Also try the alternate API addresses the original sniffer used\n"
      "  --no-id3            Do not read the newest segment, so no ID3 tags and no format check of it\n"
      "  --save              Store the confirmed station in the cache shared with RE-MOCT\n"},
     {"stream", "<station|url>", "Inspect a stream: redirects, playlists, segments, audio format, ICY and ID3",
      "Works with HLS, Shoutcast and Icecast streams, and with PLS and M3U files that point at one.\n"
          "Compares the declared audio format with the data, and shows encryption, DRM signals and logins.\n"
+         "Tells live playlists, recordings and stopped streams apart. A playlist with an end tag is read twice.\n"
+         "Shows where a failed transfer ended and why a certificate was refused.\n"
          "An ordinary key is read the way a player reads it, only to check the audio. Licenses are never requested.\n\n"
      "  --no-id3            Do not read the newest segment, so no ID3 tags and no format check of it\n"},
     {"latency", "<station|url>", "Measure response times and live edge movement",
+     "Also watches whether a playlist moves, grows, stalls or contradicts its own tags.\n\n"
      "  --samples N         Number of samples, 1 to 120 (default 5)\n"
      "  --interval SEC      Seconds between samples, 2 to 300 (default 5)\n"
      "  --compare URL       Second playlist; reports how far its live edge is ahead\n"},

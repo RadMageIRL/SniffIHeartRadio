@@ -1,7 +1,15 @@
-Windows downloads missing issuer certificates from addresses inside the server's
+Two changes to the certificate check of libcurl on Windows.
+
+1. Windows downloads missing issuer certificates from addresses inside the server's
 certificate. The server chooses those addresses, so they could point into a private
 network, past the destination policy. This patch turns that off. A server that leaves
-out an intermediate certificate is refused, as on Linux.
+out an intermediate certificate is refused, as on Linux, unless Windows already has
+that certificate.
+
+2. The message of libcurl names one problem of a refused chain. The patch also logs
+everything that Windows found, and which intermediate certificates came from this
+computer and not from the server. The program reads that line from the log. It does not
+change which certificates are accepted.
 
 --- a/lib/vtls/schannel.c
 +++ b/lib/vtls/schannel.c
@@ -28,3 +36,39 @@ out an intermediate certificate is refused, as on Linux.
                                  (conn_config->no_revoke ? 0 :
                                   CERT_CHAIN_REVOCATION_CHECK_CHAIN),
                                  NULL,
+@@ -783,6 +786,35 @@
+                                      CERT_TRUST_IS_OFFLINE_REVOCATION);
+       }
+ 
++      /* SniffIHeartRadio: log everything that Windows found, because the
++         message below names only one problem. This decides nothing. */
++      {
++        DWORD i, local = 0, first = 0, expired = 0, early = 0;
++        for(i = 0; i < pSimpleChain->cElement; i++) {
++          const CERT_CHAIN_ELEMENT *e = pSimpleChain->rgpElement[i];
++          LONG when = CertVerifyTimeValidity(NULL, e->pCertContext->pCertInfo);
++          if(when > 0 && !expired)
++            expired = i + 1;
++          if(when < 0 && !early)
++            early = i + 1;
++          if(i && !(e->TrustStatus.dwInfoStatus & CERT_TRUST_IS_SELF_SIGNED)) {
++            PCCERT_CONTEXT sent =
++              CertFindCertificateInStore(pCertContextServer->hCertStore,
++                                         X509_ASN_ENCODING, 0,
++                                         CERT_FIND_EXISTING,
++                                         e->pCertContext, NULL);
++            if(sent)
++              CertFreeCertificateContext(sent);
++            else if(!local++)
++              first = i + 1;
++          }
++        }
++        infof(data, "SniffIHeartRadio chain: status=0x%08lx certificates=%lu"
++              " local=%lu first=%lu expired=%lu early=%lu",
++              dwTrustErrorMask, pSimpleChain->cElement, local, first, expired,
++              early);
++      }
++
+       if(dwTrustErrorMask) {
+         if(dwTrustErrorMask & CERT_TRUST_IS_REVOKED)
+           failf(data, "schannel: trust for this certificate or one of "

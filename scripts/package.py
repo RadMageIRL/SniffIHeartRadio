@@ -18,6 +18,7 @@ WINDOWS = os.name == "nt"
 ap = argparse.ArgumentParser()
 ap.add_argument("build", nargs="?", type=pathlib.Path, default=ROOT / "build/release")
 ap.add_argument("--arch", default={"amd64": "x64", "x86_64": "x64", "aarch64": "arm64", "arm64": "arm64"}[platform.machine().lower()])
+ap.add_argument("--curl", type=pathlib.Path, default=ROOT / "build/libcurl", help="folder made by scripts/build_curl_windows.sh")
 ap.add_argument("--toolchain", help="CMake toolchain file for a cross build; give --arch too")
 args = ap.parse_args()
 arch, build = args.arch, args.build.resolve()
@@ -26,7 +27,7 @@ EPOCH = 1767225600
 
 env = dict(os.environ, SOURCE_DATE_EPOCH=str(EPOCH))
 options = ["-DSNIFF_TESTS=OFF"]
-curl = ROOT / "build/libcurl"
+curl = args.curl.resolve()
 if WINDOWS:
     if not (curl / "lib/libcurl.a").exists():
         sys.exit("Build the release libcurl first, in an MSYS2 UCRT64 shell: sh scripts/build_curl_windows.sh")

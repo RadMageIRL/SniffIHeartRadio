@@ -74,6 +74,7 @@ public:
         for (const auto& h : r.hops)
             if (AddressTokens t = addressTokens(h.url); !t.names.empty() && tokens.size() < 10 && (tokens.empty() || tokens.back().where != label)) tokens.push_back({label, std::move(t)});
         if (exchanges.size() < 60) exchanges.push_back(record(label, r, secret));
+        noteConnection(r.response);
         return r;
     }
     void step(const std::string& what, int done, int total) const { if (env.progress) env.progress(what, done, total); }
@@ -95,19 +96,38 @@ public:
     }
 
 private:
+    bool told_slow_ = false, told_local_ = false;
+
+    // Two facts about the connection that explain a delay here, or a refusal elsewhere.
+    void noteConnection(const HttpResponse& r) {
+        if (!told_slow_ && !r.error && r.tried.size() > 1 && r.timings.connect >= 1000) {
+            told_slow_ = true;
+            warn("Connecting took " + dumpJson(num(r.timings.connect / 1000)) + " s. " + std::to_string(r.tried.size()) + " addresses were tried, and " + r.remote_ip + " accepted. An address before it did not answer in time.");
+        }
+        if (!told_local_ && !r.error && r.tls.is_object() && r.tls.contains("issuer_sent") && r.tls["issuer_sent"] == false) {
+            told_local_ = true;
+            warn("The server did not send the certificate that issued its own. This computer already had it, so nothing was downloaded. A computer without it can refuse this server.");
+        }
+    }
+
     std::string kind_, target_;
     Steady::time_point t0_;
     long long started_;
 
     json record(const std::string& label, const FetchResult& r, bool secret) const {
         const auto& s = r.response;
+        const auto text = [](const std::string& v) { return v.empty() ? json(nullptr) : json(v); };
+        // After an interruption the beginning is shown, marked as a part.
+        const std::string& body = s.interrupted() ? s.partial : s.body;
         json h = json::object();
         for (const auto& [k, v] : s.headers)
             if (k == "www-authenticate" || k == "proxy-authenticate") h[k] = schemeOf(v) + " REDACTED";
             else if (k != "set-cookie") h[clip(k, 100)] = secretName(k) ? "REDACTED" : redact(clip(v, 2048));
         json x = {{"label", label}, {"url", r.hops.empty() ? redact(r.final_url) : redact(r.hops.front().url)},
                   {"final_url", redact(r.final_url)}, {"status", s.status}, {"error", toJson(s.error)},
-                  {"content_type", s.header("content-type")}, {"bytes", s.body.size()}, {"truncated", s.truncated},
+                  {"content_type", s.header("content-type")}, {"bytes", std::max(s.received, s.body.size())}, {"truncated", s.truncated},
+                  {"outcome", outcomeName(s)}, {"stopped_by", text(s.stopped_by)}, {"interruption", text(s.broke)}, {"failed_during", text(s.phase)},
+                  {"end_seen", s.end_seen < 0 ? json(nullptr) : json(s.end_seen == 1)}, {"addresses_tried", s.tried}, {"tls", s.tls.is_object() ? s.tls : json(nullptr)},
                   {"remote_ip", s.remote_ip}, {"timings", timingsJson(s.timings)}, {"redirects", hopsJson(r.hops)},
                   {"headers", h}, {"body", nullptr}, {"body_hex", nullptr}};
         if (secret) {
@@ -117,23 +137,26 @@ private:
             if (x["headers"].contains("location")) x["headers"]["location"] = safeKeyUri(s.header("location"));
             return x;
         }
-        if (!opt.bodies || s.body.empty()) return x;
+        if (!opt.bodies || body.empty()) return x;
+        x["body_partial"] = s.interrupted();
         const std::string ct = lower(s.header("content-type"));
         // Playlists, manifests and MP4 headers can carry keys or license data in forms that no pattern finds reliably.
-        const std::string start = trim(s.body.substr(0, 64));
-        if (s.body.find("ContentProtection") != std::string::npos || s.body.find("ProtectionHeader") != std::string::npos || (start.rfind("<", 0) == 0 && s.body.find("pssh") != std::string::npos)) {
+        const std::string start = trim(body.substr(0, 64));
+        if (body.find("ContentProtection") != std::string::npos || body.find("ProtectionHeader") != std::string::npos || (start.rfind("<", 0) == 0 && body.find("pssh") != std::string::npos)) {
             x["body"] = "(not shown, because it contains protection data)";
             x["body_clipped"] = false;
             return x;
         }
         const bool audio = ct.rfind("audio/", 0) == 0 && ct.find("mpegurl") == std::string::npos && ct.find("scpls") == std::string::npos;
-        if (s.body.find('\0') == std::string::npos && (!audio || isUtf8(s.body))) {
-            x["body"] = redact(clip(hideKeyUris(toUtf8(clip(s.body, kBodyKeep))), kBodyKeep));  // cut between characters
-            x["body_clipped"] = s.body.size() > kBodyKeep;
-        } else if (start.find("#EXT") == std::string::npos && s.body.substr(0, 320).find("pssh") == std::string::npos && s.body.substr(0, 320).find("uuid") == std::string::npos && s.body.substr(0, 320).find("URI=") == std::string::npos) {
+        if (body.find('\0') == std::string::npos && (!audio || isUtf8(body))) {
+            // A cut can fall inside an address and leave a token without its end, so the last line of a part is left out.
+            const std::string shown = s.interrupted() ? body.substr(0, body.rfind('\n') == std::string::npos ? 0 : body.rfind('\n') + 1) : body;
+            x["body"] = redact(clip(hideKeyUris(toUtf8(clip(shown, kBodyKeep))), kBodyKeep));  // cut between characters
+            x["body_clipped"] = body.size() > kBodyKeep;
+        } else if (start.find("#EXT") == std::string::npos && body.substr(0, 320).find("pssh") == std::string::npos && body.substr(0, 320).find("uuid") == std::string::npos && body.substr(0, 320).find("URI=") == std::string::npos) {
             static const char* H = "0123456789abcdef";
             std::string hex;
-            for (unsigned char c : s.body.substr(0, 256)) { hex += H[c >> 4]; hex += H[c & 15]; }
+            for (unsigned char c : body.substr(0, 256)) { hex += H[c >> 4]; hex += H[c & 15]; }
             x["body_hex"] = hex;
         }
         return x;
@@ -147,6 +170,7 @@ struct Source {
     Track track;
     Confidence confidence = Confidence::Unavailable;
     bool audio_aligned = false;
+    bool historical = false;     // from a playlist that is over, so it names what was last, not what is on
     int exchange = -1;
     Error error;
     std::vector<Track> history;  // other songs the endpoint listed
@@ -156,7 +180,7 @@ json sourceJson(const Source& s) {
     return {{"id", s.id}, {"label", s.label}, {"state", s.state}, {"title", s.track.title}, {"artist", s.track.artist},
             {"album", s.track.album}, {"art_url", s.track.art_url}, {"started_at", s.track.start ? json(isoUtc(s.track.start)) : json(nullptr)},
             {"ends_at", s.track.end ? json(isoUtc(s.track.end)) : json(nullptr)}, {"confidence", confidenceName(s.confidence)},
-            {"audio_aligned", s.audio_aligned}, {"note", s.note}, {"exchange", s.exchange < 0 ? json(nullptr) : json(s.exchange)},
+            {"audio_aligned", s.audio_aligned}, {"historical", s.historical}, {"note", s.note}, {"exchange", s.exchange < 0 ? json(nullptr) : json(s.exchange)},
             {"error", toJson(s.error)}};
 }
 
@@ -166,7 +190,7 @@ json decide(const std::vector<Source>& all, bool* different_songs = nullptr) {
     const Source* pick = nullptr;
     const auto first = [&](auto&& want) {
         for (const auto& s : all)
-            if (!pick && want(s)) pick = &s;
+            if (!pick && !s.historical && want(s)) pick = &s;
     };
     const auto fresh = [](const Source& s) { return s.confidence == Confidence::Confirmed || s.confidence == Confidence::Heuristic; };
     first([&](const Source& s) { return s.audio_aligned && s.state == "song" && fresh(s); });
@@ -180,16 +204,17 @@ json decide(const std::vector<Source>& all, bool* different_songs = nullptr) {
 
     std::vector<std::string> titles;
     for (const auto& s : all)
-        if (s.state == "song" && fresh(s)) titles.push_back(squash(s.track.title));
+        if (s.state == "song" && fresh(s) && !s.historical) titles.push_back(squash(s.track.title));
     const bool same = std::all_of(titles.begin(), titles.end(), [&](const std::string& t) { return t == titles.front(); });
     if (different_songs) *different_songs = !same;
     const char* agreement = titles.empty() ? "none" : titles.size() == 1 ? "single" : same ? "all" : "mixed";
 
+    const bool past = std::any_of(all.begin(), all.end(), [](const Source& s) { return s.historical; });
     if (!pick)
         return {{"state", "unknown"}, {"title", ""}, {"artist", ""}, {"display", ""}, {"confidence", "unavailable"},
-                {"source", nullptr}, {"audio_aligned", false}, {"note", "No source reported what is playing."}, {"agreement", agreement}};
+                {"source", nullptr}, {"audio_aligned", false}, {"note", past ? "The playlist is complete, so nothing is on air here. The titles in it are history." : "No source reported what is playing."}, {"agreement", agreement}};
     json j = sourceJson(*pick);
-    j.erase("id"); j.erase("label"); j.erase("error"); j.erase("exchange");
+    for (const char* k : {"id", "label", "error", "exchange", "historical"}) j.erase(k);
     j["source"] = pick->id;
     j["display"] = pick->track.display();
     j["agreement"] = agreement;
@@ -236,6 +261,7 @@ void checkId3Age(Run& run, std::vector<Source>& all) {
 }
 
 Error httpError(const HttpResponse& r) {
+    if (r.interrupted() && r.status >= 400) return {ErrorCode::HttpStatus, "HTTP " + std::to_string(r.status) + ". The rest of the answer did not arrive."};
     if (r.error) return r.error;
     if (r.status == 204) return {ErrorCode::NoContent, "HTTP 204: the endpoint has no current track."};
     if (!r.ok()) return {ErrorCode::HttpStatus, "HTTP " + std::to_string(r.status)};
@@ -360,6 +386,9 @@ struct Stream {
     std::optional<AudioTrack> track;            // set when its sound has a playlist of its own
     std::vector<Source> sources;
     Playlist master, track_list;                // track_list: the playlist of that track
+    PlaylistWatch watch;                        // every read of the media playlist
+    int media_exchange = -1;
+    bool broken = false;                        // the newest segment broke off
     ProtectionInput seen;                       // what protectionJson needs; the lists are filled in at the end
 };
 
@@ -385,6 +414,18 @@ json playlistJson(const Playlist& p, const std::string& url) {
             {"segments", seg}, {"class_counts", counts}};
 }
 
+// Declarations, observations and the conclusion stay apart, so a reader can judge the conclusion.
+void addLifecycle(json& media, const Playlist& p, const PlaylistWatch& w, const Lifecycle& l) {
+    const auto known = [](long long v) { return v < 0 ? json(nullptr) : json(v); };
+    const auto seconds = [](double v) { return std::round(v * 1000) / 1000; };
+    media["declared"] = {{"playlist_type", p.type.empty() ? json(nullptr) : json(p.type)}, {"end_tag", p.ended}, {"media_sequence", known(p.media_sequence)}, {"target_duration", known(p.target_duration)},
+                         {"start", p.start_offset ? json({{"time_offset", *p.start_offset}, {"precise", p.start_precise}}) : json(nullptr)}};
+    media["observed"] = {{"reads", w.reads}, {"seconds", num(w.seconds)}, {"changed", w.reads > 1 ? json(w.changed()) : json(nullptr)}, {"segment_count", w.end.count}, {"duration_s", seconds(w.end.duration)},
+                         {"segments_added", w.reads > 1 ? json(w.end.first + w.end.count - w.start.first - w.start.count) : json(nullptr)},
+                         {"segments_removed", w.reads > 1 ? json(w.end.first - w.start.first) : json(nullptr)}, {"went_back", w.went_back}};
+    media["lifecycle"] = {{"state", l.state}, {"basis", l.basis}, {"note", l.note}, {"contradictions", l.contradictions}};
+}
+
 Source manifestSource(const Playlist& p, int exchange) {
     Source s;
     s.id = "manifest";
@@ -403,6 +444,21 @@ Source manifestSource(const Playlist& p, int exchange) {
     }
     s.note = "The playlist has no title or artist fields.";
     return s;
+}
+
+// The titles of a playlist that is over are history, and one that contradicts itself confirms nothing.
+void applyLifecycle(std::vector<Source>& sources, const Lifecycle& l) {
+    for (auto& s : sources) {
+        if (!s.audio_aligned || s.state == "none") continue;
+        if (l.over) {
+            s.historical = true;
+            s.confidence = Confidence::Stale;
+            s.note = "The playlist is complete. This is the title of its last tagged segment, not what is playing now.";
+        } else if (!l.contradictions.empty() && s.confidence == Confidence::Confirmed) {
+            s.confidence = Confidence::Heuristic;
+            s.note = "The playlist contradicts itself, so it is not certain that this title is current.";
+        }
+    }
 }
 
 // Replaces a plain reading with the iHeart fields, when the text has them.
@@ -457,11 +513,16 @@ std::string formatName(const std::string& codec, const std::string& container) {
 }
 const char* verdictName(Verdict v) { return v == Verdict::Match ? "match" : v == Verdict::Mismatch ? "mismatch" : "unverified"; }
 
+std::string profileName(const std::string& p) { return p.empty() || p.find("AAC") != std::string::npos ? p : "AAC " + p; }
+
 json audioJson(Run& run, const AudioFormat& f, const std::vector<Declared>& declared, const HttpResponse& head, const std::string& encrypted, Obstacle why = {}, bool opened = false) {
     const std::string other = f.other == "text" ? "text" : "a " + f.other, seen = f.other.empty() ? formatName(f.codec, f.container) : other;
     json list = json::array(), conflicts = json::array(), inferred = json::array();
     bool claimed = false, fits = false;
+    const bool part = head.interrupted();  // the format can still be clear, but the transfer stays a failed one
     std::vector<std::string> wrong;
+    Verdict profile = Verdict::None;
+    std::string profile_note;
     const auto conflict = [&](const char* field, const std::string& source, const std::string& message, bool hint) {
         conflicts.push_back({{"field", field}, {"source", source}, {"hint", hint}, {"message", message}});
         if (hint) return;
@@ -476,7 +537,15 @@ json audioJson(Run& run, const AudioFormat& f, const std::vector<Declared>& decl
         if (!d.hint) claimed = claimed || v != Verdict::None;
         if (!d.hint) fits = fits || v == Verdict::Match;
         if (v == Verdict::Mismatch) conflict("format", d.source, d.label + (d.hint ? " suggests " : " says ") + d.value + ", but the data is " + seen + ".", d.hint);
+        // The profile has its own verdict: AAC that really is AAC can still be the wrong kind for a player.
+        std::string open;
+        const Verdict q = judgeProfile(d.claim, f, open);
+        if (q == Verdict::None || d.hint) continue;
+        list.push_back({{"field", "profile"}, {"source", d.source}, {"label", d.label}, {"value", d.value}, {"kind", "declaration"}, {"means", profileName(d.claim.profile)}, {"verdict", verdictName(q)}});
+        if (q == Verdict::Mismatch) conflict("profile", d.source, d.label + " says " + d.value + ", which is " + profileName(d.claim.profile) + ", but the data is " + profileName(f.profile) + (f.profile_basis == "core" && f.channels > 1 && d.claim.profile == "HE-AAC v2" ? " with " + std::to_string(f.channels) + " channels in the core, which rules out HE-AAC v2" : "") + ".", false);
+        if (q == Verdict::Mismatch || profile == Verdict::None || (q == Verdict::Match && profile == Verdict::Unverified)) { profile = q; profile_note = open; }
     }
+    if (profile == Verdict::None && f.codec == "aac" && f.codec_certain && f.profile.empty()) profile_note = "AAC was confirmed, but the data that was read does not name the profile.";
     // Numbers the server advertises. HLS BANDWIDTH is a peak with overhead, so it is not compared.
     const auto number = [](const std::string& s) { const double v = std::strtod(s.c_str(), nullptr); return v > 0 && v < 1e6 ? v : 0; };
     double kbps = number(head.header("icy-br")), rate = number(head.header("icy-sr")), channels = 0;
@@ -496,12 +565,12 @@ json audioJson(Run& run, const AudioFormat& f, const std::vector<Declared>& decl
     const auto whole = [](double v) { return std::to_string(static_cast<long long>(std::lround(v))); };
     const bool aac = f.codec == "aac";
     // ADTS names only the AAC core. A declared rate of twice the core is how HE-AAC looks from outside.
-    const bool core = aac && f.container != "mp4" && f.sample_rate > 0 && f.sample_rate <= 24000;
+    const bool core = aac && f.profile_basis == "core" && f.sample_rate > 0 && f.sample_rate <= 24000;
     bool he = core && rate == 2 * f.sample_rate;
     std::string basis = he ? "the server declares twice the sample rate of the AAC core" : "";
     for (const auto& d : declared) {
         const std::string v = lower(d.value);
-        if (core && !he && (v.find("mp4a.40.5") != std::string::npos || v.find("mp4a.40.29") != std::string::npos || v.rfind("audio/aacp", 0) == 0)) { he = true; basis = d.label + " says " + d.value; }
+        if (core && !he && (d.claim.profile == "HE-AAC" || (d.claim.profile == "HE-AAC v2" && f.channels < 2) || v.rfind("audio/aacp", 0) == 0)) { he = true; basis = d.label + " says " + d.value; }
     }
     if (he) inferred.push_back({{"field", "profile"}, {"value", "HE-AAC, played at " + std::to_string(2 * f.sample_rate) + " Hz"}, {"basis", basis + ", and the core runs at " + std::to_string(f.sample_rate) + " Hz"}});
     const std::string caveat = core && !he ? "The sample rate and channels describe the AAC core. HE-AAC would play at " + std::to_string(2 * f.sample_rate) + " Hz, possibly in stereo, and these headers do not show it." : "";
@@ -525,6 +594,7 @@ json audioJson(Run& run, const AudioFormat& f, const std::vector<Declared>& decl
 
     if (f.codec_certain) why = {};
     else if (!encrypted.empty() && !opened) why = {"encrypted", "The segments are encrypted (" + encrypted + "), so the format cannot be read." + (why.note.empty() ? "" : " " + why.note), true};
+    else if (part) why = {"interrupted", "The transfer broke off " + (head.received ? "after " + std::to_string(head.received) + " bytes, and they do not" : std::string("before any data arrived, so it does not")) + " identify the audio format."};
     else if (!f.other.empty()) why = {"not_audio", "The data is not audio. It looks like " + other + "."};
     else if (!why.reason.empty()) {}
     else if (f.container.empty()) why = {"unrecognized", "The data that was read does not show a known format."};
@@ -534,9 +604,11 @@ json audioJson(Run& run, const AudioFormat& f, const std::vector<Declared>& decl
     // The format is confirmed only by the audio itself. A fitting container, a hint or a hidden header is no confirmation.
     const char* result = !wrong.empty() ? "mismatch" : f.codec_certain ? (fits ? "match" : "undeclared") : why.beyond ? "unsupported" : claimed ? "unverified" : "insufficient";
     const auto some = [](double v) { return v > 0 ? json(std::round(v * 10) / 10) : json(nullptr); };
-    return {{"result", result}, {"reason", why.reason.empty() ? json(nullptr) : json(why.reason)}, {"note", why.note.empty() ? caveat : why.note}, {"mismatched", wrong},
+    const std::string cut = part && f.codec_certain ? "The transfer broke off after " + std::to_string(head.received) + " bytes. The format was read from what had arrived." : "";
+    return {{"result", result}, {"reason", why.reason.empty() ? json(nullptr) : json(why.reason)}, {"note", !why.note.empty() ? why.note : cut + (cut.empty() || caveat.empty() ? "" : " ") + caveat}, {"mismatched", wrong}, {"from_partial", part && f.codec_certain},
+            {"profile", {{"verdict", profile == Verdict::None ? json(nullptr) : json(verdictName(profile))}, {"note", profile_note}}},
             {"format", formatName(f.codec, f.container)}, {"encrypted", encrypted.empty() ? json(nullptr) : json(encrypted)}, {"track", nullptr},
-            {"detected", {{"codec", f.codec}, {"container", f.container}, {"profile", f.profile}, {"core_only", core}, {"sample_rate", some(f.sample_rate)}, {"channels", some(f.channels)},
+            {"detected", {{"codec", f.codec}, {"container", f.container}, {"profile", f.profile}, {"profile_basis", f.profile_basis}, {"core_only", core}, {"sample_rate", some(f.sample_rate)}, {"channels", some(f.channels)},
                           {"header_kbps", some(f.header_kbps)}, {"measured_kbps", f.seconds >= 0.2 ? some(f.kbps) : json(nullptr)}, {"measured_seconds", some(f.seconds)},
                           {"frames", f.frames}, {"video", f.video}, {"evidence", f.evidence},
                           {"confidence", f.codec_certain ? "confirmed" : f.container.empty() ? "unavailable" : "heuristic"}}},
@@ -550,7 +622,8 @@ std::string hintText(const std::string& url) {  // the part of an address that n
 }
 
 Obstacle unreadable(const Error& e, const std::string& what) {
-    return {e.code == ErrorCode::BrowserBlocked ? "browser_blocked" : "unreadable", what + " could not be read, so the audio format was not checked. " + e.message, e.code == ErrorCode::BrowserBlocked};
+    if (e.code == ErrorCode::BrowserBlocked) return {"browser_blocked", what + " could not be read, so the audio format was not checked. " + e.message, true};
+    return {"unreadable", what + " could not be read, so the audio format was not checked. " + e.message};
 }
 
 struct SegmentRead {
@@ -636,7 +709,12 @@ SegmentRead readNewestSegment(Run& run, const Playlist* master, const Playlist& 
     };
     s.key.state = seg.keys.empty() ? "not_applicable" : "not_checked";
     s.response = read(label, 16384);
-    if ((s.error = httpError(s.response))) return s;
+    if ((s.error = httpError(s.response))) {
+        // What arrived before a transfer broke off can still name the format. Protected or misplaced data cannot.
+        if (s.response.interrupted() && s.response.status < 400 && seg.keys.empty() && (from <= 0 || s.response.status == 206))
+            if (AudioFormat f = detectAudio(s.response.partial); f.codec_certain) s.format = std::move(f);
+        return s;
+    }
     // A server that ignores the range, or a browser that cannot ask for one, sends the start of the file. That is an earlier segment.
     s.elsewhere = from > 0 && s.response.status != 206;
     s.raw = s.format = detectAudio(s.response.body);
@@ -788,7 +866,11 @@ void inspectSegment(Run& run, Stream& st) {
         st.doc["audio"]["track"] = {{"name", st.track->name}, {"language", st.track->language}, {"url", redact(st.track->uri)}, {"exchange", a.exchange < 0 ? json(nullptr) : json(a.exchange)}, {"error", toJson(a.error)}};
     }
     if (main.error) {
-        st.doc["segment"] = {{"error", toJson(main.error)}, {"exchange", main.exchange < 0 ? json(nullptr) : json(main.exchange)}};
+        st.doc["segment"] = {{"error", toJson(main.error)}, {"exchange", main.exchange < 0 ? json(nullptr) : json(main.exchange)}, {"partial_bytes", main.response.interrupted() ? json(main.response.received) : json(nullptr)}};
+        if (main.response.interrupted()) {
+            st.broken = true;
+            run.warn("The newest segment broke off after " + std::to_string(main.response.received) + " bytes. " + main.error.message);
+        }
         if (!st.track) st.doc["audio"] = segmentAudio(run, st, main, unreadable(main.error, "The newest segment"));
         return;
     }
@@ -826,6 +908,19 @@ HttpRequest streamRequest(const std::string& url, bool audio = false) {
     return q;
 }
 
+// Keeps what an interrupted first answer shows. The stream stays failed: a part is evidence, not a result.
+void keepPart(Run& run, Stream& st, const HttpResponse& r, const std::string& url) {
+    const Playlist p = parsePlaylist(r.partial);
+    const long long every = std::strtoll(r.header("icy-metaint").c_str(), nullptr, 10);
+    const AudioFormat f = p.valid ? AudioFormat{} : detectAudio(withoutIcy(r.partial, every > 0 && every <= 262144 ? static_cast<size_t>(every) : 0));
+    const std::string like = p.valid ? "playlist" : !f.other.empty() ? f.other : f.codec_certain ? "audio" : "unknown";
+    st.doc["partial"] = {{"bytes", r.received}, {"looks_like", like}, {"segments", p.valid && !p.master ? json(p.segment_total) : json(nullptr)}};
+    if (!run.opt.inspect_audio) return;
+    const std::string type = r.header("content-type"), hint = hintText(url);
+    if (p.valid) st.doc["audio"] = segmentAudio(run, st, {}, {"interrupted", "The playlist broke off after " + std::to_string(r.received) + " bytes, so no segment was read and the audio format was not checked."});
+    else st.doc["audio"] = audioJson(run, f.codec_certain ? f : AudioFormat{}, {{"content_type", "The server's Content-Type", type, claimFromContentType(type)}, {"url", "The address", hint, hintFromUrl(url), true}}, r, "");
+}
+
 Stream openStream(Run& run, const std::string& url, int depth = 0) {
     Stream st;
     int x = -1;
@@ -836,6 +931,7 @@ Stream openStream(Run& run, const std::string& url, int depth = 0) {
     const auto notRead = [&](const Obstacle& why) { if (run.opt.inspect_audio) st.doc["audio"] = segmentAudio(run, st, {}, why); };
     if ((st.error = httpError(r.response))) {
         if (st.error.code == ErrorCode::BrowserBlocked) notRead(unreadable(st.error, "The stream"));
+        if (r.response.interrupted() && r.response.status < 400) keepPart(run, st, r.response, url);
         st.seen.blocked = "The stream could not be read, so its protection is not known. " + st.error.message;
         st.seen.by_browser = st.error.code == ErrorCode::BrowserBlocked;
         return st;
@@ -882,6 +978,7 @@ Stream openStream(Run& run, const std::string& url, int depth = 0) {
         }
         st.media = p;
         st.media_url = purl;
+        st.media_exchange = px;
         st.doc["media"] = playlistJson(p, purl);
         if (p.segments.empty()) { st.error = {ErrorCode::UnexpectedShape, "The media playlist has no usable segments."}; return st; }
         st.sources.push_back(manifestSource(p, px));
@@ -964,10 +1061,48 @@ Stream openStream(Run& run, const std::string& url, int depth = 0) {
     return st;
 }
 
-Stream inspectStream(Run& run, const std::string& url) {
+double meanDuration(const Playlist& p) {
+    double sum = 0;
+    int n = 0;
+    for (const auto& s : p.segments) if (s.duration > 0) { sum += s.duration; ++n; }
+    return n ? sum / n : p.target_duration > 0 ? static_cast<double>(p.target_duration) : 0;
+}
+
+// A playlist with an end tag is read a second time, because the tag alone does not show that nothing follows.
+void watchPlaylist(Run& run, Stream& st, bool again) {
+    if (st.media.segments.empty()) return;
+    const Playlist& p = st.media;
+    const auto t0 = Steady::now();
+    st.watch.add(p, 0);
+    Playlist latest = p;
+    if (again && p.ended && !run.cancelled()) {
+        const double wait = std::clamp(std::max(meanDuration(p), static_cast<double>(p.target_duration)), 1.0, 12.0);
+        run.step("Checking whether the playlist still changes", 0, 1);
+        run.env.sleep(static_cast<int>(wait * 1000) + 100);
+        if (!run.cancelled()) {
+            HttpRequest q;
+            q.url = st.media_url;
+            q.headers = {{"Accept", "*/*"}};
+            const HttpResponse r = run.get("Media playlist, second read", q).response;
+            Playlist next = parsePlaylist(r.body);
+            // Replay does not really wait, so the requested time counts.
+            if (!httpError(r) && !next.segments.empty()) { st.watch.add(next, std::max(wait, std::chrono::duration<double>(Steady::now() - t0).count())); latest = std::move(next); }
+        }
+    }
+    const Lifecycle l = lifecycleOf(latest, st.watch);
+    if (st.watch.changed()) st.doc["media"] = playlistJson(latest, st.media_url);
+    addLifecycle(st.doc["media"], latest, st.watch, l);
+    for (const auto& c : l.contradictions) run.warn(c);
+    // Titles of a list that moved on come from its newest state.
+    if (st.watch.changed()) for (auto& s : st.sources) if (s.id == "manifest") s = manifestSource(latest, st.media_exchange);
+    applyLifecycle(st.sources, l);
+}
+
+Stream inspectStream(Run& run, const std::string& url, bool again = true) {
     run.access.clear();
     run.tokens.clear();
     Stream st = openStream(run, url);
+    watchPlaylist(run, st, again);
     ProtectionInput in = std::move(st.seen);
     in.master = st.master.valid ? &st.master : nullptr;
     in.media = st.track_list.valid ? &st.track_list : st.media.valid ? &st.media : nullptr;
@@ -1022,13 +1157,6 @@ json statsJson(std::vector<double> v) {
     const auto pct = [&](double p) { return v[static_cast<size_t>(std::ceil(p * static_cast<double>(v.size()))) - 1]; };
     return {{"count", v.size()}, {"min", num(v.front())}, {"median", num(pct(0.5))}, {"mean", num(mean)}, {"p95", num(pct(0.95))},
             {"max", num(v.back())}, {"stddev", num(std::sqrt(sq / static_cast<double>(v.size())))}};
-}
-
-double meanDuration(const Playlist& p) {
-    double sum = 0;
-    int n = 0;
-    for (const auto& s : p.segments) if (s.duration > 0) { sum += s.duration; ++n; }
-    return n ? sum / n : p.target_duration > 0 ? static_cast<double>(p.target_duration) : 0;
 }
 
 }  // namespace
@@ -1107,7 +1235,7 @@ json runStream(const Env& env, const std::string& input, const Options& opt) {
     Stream st = inspectStream(run, t.url);
     run.step("Stream", 1, 1);
     json src = sourcesJson(st.sources);
-    return run.finish({{"stream", st.doc}, {"sources", src}, {"now_playing", decide(st.sources)}}, st.error ? "failed" : "ok", st.error);
+    return run.finish({{"stream", st.doc}, {"sources", src}, {"now_playing", decide(st.sources)}}, st.error ? "failed" : st.broken ? "partial" : "ok", st.error);
 }
 
 static json latencyBody(Run& run, const std::string& url, std::string& status, Error& error) {
@@ -1121,7 +1249,9 @@ static json latencyBody(Run& run, const std::string& url, std::string& status, E
     bool hls = true;
     const auto t0 = Steady::now();
     double e0 = 0, e1 = 0;
-    struct Edge { Error error; long long number = -1, sequence = -1; double seconds = 0; Timings timings; bool hls = false; };
+    struct Edge { Error error; long long number = -1, sequence = -1; double seconds = 0; Timings timings; bool hls = false; Playlist list; };
+    PlaylistWatch watch;
+    Playlist latest;
     // The media playlist address is reused between samples, so sampling does not
     // open a new listening session each time.
     const auto sample = [&](const std::string& start, std::string& cached) {
@@ -1151,6 +1281,7 @@ static json latencyBody(Run& run, const std::string& url, std::string& status, E
             e.number = p.segments.back().file_number;
             e.sequence = p.segments.back().sequence;
             e.seconds = meanDuration(p);
+            e.list = std::move(p);
             return e;
         }
         return e;
@@ -1170,6 +1301,7 @@ static json latencyBody(Run& run, const std::string& url, std::string& status, E
             if (a.seconds > 0) secs = a.seconds;
             const double at = std::chrono::duration<double>(Steady::now() - t0).count();
             if (a.sequence >= 0) { if (edge0 < 0) { edge0 = a.sequence; e0 = at; } edge1 = a.sequence; e1 = at; }
+            if (a.hls) { watch.add(a.list, std::max(at, i * run.opt.interval_ms / 1000.0)); latest = a.list; }
         }
         if (!run.opt.compare_url.empty() && !run.cancelled()) {
             const Edge b = sample(run.opt.compare_url, media[1]);
@@ -1190,15 +1322,22 @@ static json latencyBody(Run& run, const std::string& url, std::string& status, E
     status = failures == static_cast<int>(samples.size()) ? "failed" : failures ? "partial" : "ok";
     if (status != "failed") error = {};
     const auto drop = [](std::vector<double> v) { std::erase_if(v, [](double x) { return x < 0; }); return v; };
-    json edge = nullptr;
+    const Lifecycle life = lifecycleOf(latest, watch);
+    json edge = nullptr, playlist = nullptr;
+    if (watch.reads) {
+        playlist = json::object();
+        addLifecycle(playlist, latest, watch, life);
+        for (const auto& c : life.contradictions)
+            if (std::find(run.warnings.begin(), run.warnings.end(), json(c)) == run.warnings.end()) run.warn(c);
+    }
     if (hls && edge0 >= 0)
         edge = {{"seconds_per_segment", secs}, {"first_sequence", edge0}, {"last_sequence", edge1},
                 {"advanced_s", static_cast<double>(edge1 - edge0) * secs}, {"observed_s", num(e1 - e0)},
-                {"stalled", secs > 0 && edge1 == edge0 && e1 - e0 > 3 * secs}};
+                {"complete", life.over}, {"stalled", !latest.ended && secs > 0 && edge1 == edge0 && e1 - e0 > 3 * secs}};  // a complete list has nothing left to move
     double mean = 0;
     for (double o : offsets) mean += o;
     return {{"samples", samples}, {"failures", failures}, {"first_byte", statsJson(drop(first))}, {"total", statsJson(drop(total))},
-            {"live_edge", edge}, {"compare_url", run.opt.compare_url.empty() ? json(nullptr) : json(redact(run.opt.compare_url))},
+            {"live_edge", edge}, {"playlist", playlist}, {"compare_url", run.opt.compare_url.empty() ? json(nullptr) : json(redact(run.opt.compare_url))},
             {"mean_offset_s", offsets.empty() ? json(nullptr) : json(std::round(mean / static_cast<double>(offsets.size()) * 10) / 10)}};
 }
 
@@ -1298,6 +1437,8 @@ json runMonitor(const Env& env, const std::string& input, const Options& opt) {
         return opt.max_seconds * 1000LL - std::max(real, waited);
     };
     std::string last, media_url, kind;
+    PlaylistWatch watch;
+    const auto clock = [&] { return std::max(std::chrono::duration<double>(Steady::now() - t0).count(), static_cast<double>(waited) / 1000); };
     int ticks = 0, failures = 0;
     bool any = false;
     Error error;
@@ -1319,10 +1460,16 @@ json runMonitor(const Env& env, const std::string& input, const Options& opt) {
             const FetchResult r = tick.get("Media playlist", q);
             const Playlist p = parsePlaylist(r.response.body);
             if (httpError(r.response) || p.segments.empty()) media_url.clear();  // session ended, reopen below
-            else src.push_back(manifestSource(p, -1));
+            else {
+                watch.add(p, clock());
+                src.push_back(manifestSource(p, -1));
+                applyLifecycle(src, lifecycleOf(p, watch));
+            }
         }
         if (src.empty() && !run.cancelled()) {
-            Stream st = inspectStream(tick, t.url);
+            Stream st = inspectStream(tick, t.url, false);  // the next checks are the second read
+            watch = {};
+            if (!st.media.segments.empty()) watch.add(st.media, clock());
             kind = st.kind;
             media_url = st.media_url;
             src = std::move(st.sources);
@@ -1385,6 +1532,9 @@ json runReport(const Env& env, const std::string& input, const Options& opt) {
     json meta = metadataBody(run, t, std::move(st), ms, me);
     json lat = nullptr;
     if (!stream_error && !run.cancelled()) lat = latencyBody(run, t.url, ls, le);
+    // The samples watched the playlist for longer than the first look did.
+    if (lat.is_object() && lat["playlist"].is_object() && stream["media"].is_object() && lat["playlist"]["observed"]["reads"] > 1)
+        for (const char* k : {"declared", "observed", "lifecycle"}) stream["media"][k] = lat["playlist"][k];
     meta["stream"] = stream;
     meta["latency"] = lat;
     std::string status = stream_error && ms == "failed" ? "failed" : stream_error || ms != "ok" || ls != "ok" ? "partial" : "ok";

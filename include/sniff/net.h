@@ -52,13 +52,27 @@ struct HttpResponse {
     std::vector<std::pair<std::string, std::string>> headers;  // names are lower case
     std::string body;
     bool truncated = false;  // stopped before the end of the body on purpose
+    std::string stopped_by;  // why: enough, size_limit or time_limit
+    // A transfer that breaks off leaves `body` empty, so that no reader takes a part for the whole.
+    std::string partial;       // what had arrived by then
+    std::size_t received = 0;  // body bytes that arrived, also when the request failed
+    bool answered = false;     // the status and all headers arrived
+    std::string broke;         // how an answered transfer ended early: short, reset, timeout or unknown
+    std::string phase;         // where a failed request ended: name_lookup, connect, tls, request, headers or body
+    int end_seen = -1;         // 1: length or chunk marks prove the end, 0: only the connection ended, -1: not known
+    std::vector<std::string> tried;  // addresses in the order in which connections were started
+    json tls;                        // what the certificate check found, see sniff/tls.h
     Timings timings;
     std::string remote_ip;
     std::string url;  // set by a transport that followed redirects itself, as browsers do
     bool headers_hidden = false;  // a browser shows a page only the headers the server allows
     std::string header(const std::string& name) const;
     bool ok() const { return !error && status >= 200 && status < 300; }
+    bool interrupted() const { return error && !broke.empty(); }
 };
+// One word for how a request ended: complete, sampled, http_error, interrupted, too_large, no_response,
+// incomplete_headers, browser_blocked, blocked, redirect_error or cancelled.
+const char* outcomeName(const HttpResponse& r);
 
 struct HttpRequest {
     std::string url;

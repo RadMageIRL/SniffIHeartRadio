@@ -103,6 +103,10 @@ struct Playlist {
     bool valid = false, master = false, ended = false;
     long long media_sequence = -1, target_duration = -1;
     long long segment_total = 0;    // segments listed; only the newest 5000 are kept
+    double duration = 0;            // seconds of all listed segments
+    std::string type;               // EXT-X-PLAYLIST-TYPE: EVENT, VOD or empty
+    std::optional<double> start_offset;  // EXT-X-START, negative from the end
+    bool start_precise = false;
     std::vector<Variant> variants;
     std::vector<AudioTrack> audio_tracks;
     std::vector<Segment> segments;
@@ -110,6 +114,31 @@ struct Playlist {
     std::vector<std::string> warnings;
 };
 Playlist parsePlaylist(std::string_view body);
+
+// What repeated reads of one media playlist showed.
+struct PlaylistWatch {
+    struct Read { long long first = -1, count = 0; double duration = 0; bool ended = false; std::string last; };
+    int reads = 0;
+    double seconds = 0;             // between the first and the last read
+    Read start, end;
+    bool went_back = false;         // the first number was lower than in the read before
+    void add(const Playlist& p, double at);
+    bool changed() const { return reads > 1 && (start.first != end.first || start.count != end.count || start.last != end.last); }
+    bool moved() const { return reads > 1 && start.first >= 0 && end.first > start.first; }  // old segments left the list
+    bool grew() const { return reads > 1 && start.first == end.first && end.count > start.count; }
+private:
+    double began_ = 0;
+};
+// A conclusion about the life of a media playlist. Declarations and observations are its evidence, never the answer alone:
+// an end tag does not make a recording, and neither does a first sequence number of 0.
+struct Lifecycle {
+    const char* state = "live";     // live, event, stalled, recording, final_window, ended, contradictory
+    const char* basis = "declared"; // declared, observed or inferred
+    std::string note;
+    std::vector<std::string> contradictions;
+    bool over = false;              // nothing new is coming, so its titles are history
+};
+Lifecycle lifecycleOf(const Playlist& p, const PlaylistWatch& w);
 // The separate audio track that belongs to a variant, or null when its sound is in the variant itself.
 const AudioTrack* audioTrackFor(const Playlist& master, const Variant& v);
 long long trailingNumber(const std::string& uri);  // ".../178534035.aac?x" gives 178534035, else -1

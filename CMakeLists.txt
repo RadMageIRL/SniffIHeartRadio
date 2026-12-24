@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(SniffIHeartRadio VERSION 1.0.0 LANGUAGES CXX)
-set(SNIFF_PRERELEASE "rc.2" CACHE STRING "Pre-release label, empty for a final build")
+set(SNIFF_PRERELEASE "rc.3" CACHE STRING "Pre-release label, empty for a final build")
 set(SNIFF_VERSION "${PROJECT_VERSION}")
 if(SNIFF_PRERELEASE)
   string(APPEND SNIFF_VERSION "-${SNIFF_PRERELEASE}")
@@ -18,7 +18,7 @@ configure_file(cmake/version.h.in generated/version.h @ONLY)
 
 # The browser edition. Configure with emcmake; scripts/build_site.py does it.
 if(EMSCRIPTEN)
-  add_executable(sniff src/browser/browser.cpp src/web/requests.cpp src/core/result.cpp src/core/net.cpp
+  add_executable(sniff src/browser/browser.cpp src/web/requests.cpp src/core/result.cpp src/core/net.cpp src/core/tls.cpp
     src/core/parse.cpp src/core/audio.cpp src/core/protect.cpp src/core/diagnostics.cpp src/core/render.cpp src/core/cache.cpp src/core/files.cpp)
   target_include_directories(sniff PRIVATE include src/web ${CMAKE_BINARY_DIR}/generated)
   target_include_directories(sniff SYSTEM PRIVATE ${CMAKE_SOURCE_DIR})
@@ -44,6 +44,17 @@ if(NOT "${SNIFF_CURL_PREFIX}" STREQUAL "${SNIFF_CURL_PREFIX_USED}")  # forget th
 endif()
 if(SNIFF_CURL_PREFIX)
   set(ENV{PKG_CONFIG_PATH} "${SNIFF_CURL_PREFIX}/lib/pkgconfig")
+  # The program depends on the patch: it turns certificate downloads off and writes the line that names certificate
+  # problems. A library built before the patch changed must not slip in under the same folder name.
+  file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/third_party/curl/no-certificate-fetch.patch" patch_now)
+  set(patch_built "none")
+  if(EXISTS "${SNIFF_CURL_PREFIX}/sniff-patch.sha256")
+    file(STRINGS "${SNIFF_CURL_PREFIX}/sniff-patch.sha256" patch_built LIMIT_COUNT 1)
+  endif()
+  if(NOT patch_built STREQUAL patch_now)
+    message(FATAL_ERROR "The libcurl in ${SNIFF_CURL_PREFIX} was not built with the current third_party/curl/no-certificate-fetch.patch "
+                        "(recorded: ${patch_built}). Build it again: sh scripts/build_curl_windows.sh \"${SNIFF_CURL_PREFIX}\"")
+  endif()
 endif()
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(CURL REQUIRED libcurl>=7.85)
@@ -67,7 +78,7 @@ if(WIN32)
 endif()
 
 add_library(sniffcore STATIC
-  src/core/result.cpp src/core/net.cpp src/core/curl_transport.cpp src/core/parse.cpp src/core/audio.cpp src/core/protect.cpp
+  src/core/result.cpp src/core/net.cpp src/core/tls.cpp src/core/curl_transport.cpp src/core/parse.cpp src/core/audio.cpp src/core/protect.cpp
   src/core/files.cpp src/core/cache.cpp src/core/diagnostics.cpp src/core/render.cpp)
 target_include_directories(sniffcore PUBLIC include ${CMAKE_BINARY_DIR}/generated)
 target_include_directories(sniffcore SYSTEM PUBLIC ${CMAKE_SOURCE_DIR})  # json.hpp lives at the top level

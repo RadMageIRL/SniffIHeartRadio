@@ -189,7 +189,7 @@ function audioView(a) {
     el('p', { class: 'now-meta' }, badge(look, words + (a.mismatched.length ? ': ' + a.mismatched.join(', ').replace('_', ' ') : '')),
       a.format ? el('span', {}, a.format + (f.profile ? ', ' + f.profile : '') + (f.confidence === 'confirmed' ? '' : ' (audio not confirmed)')) : null),
     a.conflicts.map((c) => el('p', { class: c.hint ? 'quiet' : 'error' }, c.message)), a.note ? el('p', { class: 'quiet' }, a.note) : null,
-    facts([['Video', f.video ? 'Yes' : ''], ['Audio track', t && ['Separate playlist', t.name, t.language].filter(Boolean).join(', ')],
+    facts([['AAC profile', profileText(a)], ['Profile note', a.profile && a.profile.note], ['Video', f.video ? 'Yes' : ''], ['Audio track', t && ['Separate playlist', t.name, t.language].filter(Boolean).join(', ')],
       ['Sample rate', f.sample_rate && f.sample_rate + (f.core_only ? ' Hz (AAC core)' : ' Hz')], ['Channels', f.channels && String(f.channels)], ['Bitrate in the frames', f.header_kbps && f.header_kbps + ' kbps'],
       ['Bitrate measured', f.measured_kbps && f.measured_kbps + ' kbps over ' + f.measured_seconds + ' s of audio'], ['Bitrate declared', a.declared_kbps && a.declared_kbps + ' kbps'],
       ['Evidence', f.evidence], ['Encryption', a.encrypted], ...a.inferred.map((i) => ['Inferred', i.value + ', because ' + i.basis])]),
@@ -219,17 +219,43 @@ function protectionView(p) {
     p.evidence.length ? table(['Evidence', 'Source', 'Details'], p.evidence.map((x) => [x.kind, x.source, x.text])) : null,
     p.headers_hidden && !p.browser_blocked ? el('p', { class: 'quiet' }, 'A browser hides some headers from web pages.') : null);
 }
+const LIFE = { live: ['ok', 'Live'], event: ['ok', 'Growing event'], stalled: ['error', 'Stalled'], recording: ['no_data', 'Probably a recording'], final_window: ['no_data', 'Probably the end of a stopped stream'],
+  ended: ['no_data', 'Complete, kind not known'], contradictory: ['heuristic', 'Contradictory'] };
+// `m` holds what the playlist declares, what was observed and the conclusion. Results of older versions have none of it.
+function lifeView(m) {
+  const l = m.lifecycle, d = m.declared, o = m.observed;
+  if (!l) return null;
+  const [look, words] = LIFE[l.state] || ['unavailable', l.state], start = d.start;
+  return section('Playlist state', el('p', { class: 'now-meta' }, badge(look, words), el('span', { class: 'quiet' }, l.basis)), l.contradictions.map((c) => el('p', { class: 'error' }, c)), el('p', { class: 'quiet' }, l.note),
+    facts([['Declared', [d.playlist_type ? 'Type ' + d.playlist_type : 'No type', d.end_tag ? 'end tag' : 'no end tag', start && 'start at ' + start.time_offset + ' s' + (start.precise ? ' (precise)' : '')].filter(Boolean).join(', ')],
+      ['Observed', o.segment_count + ' segments, ' + o.duration_s + ' s in total' + (o.changed === null ? '' : o.changed ? '; ' + o.segments_added + ' added and ' + o.segments_removed + ' removed in ' + o.seconds + ' s' : '; no change in ' + o.seconds + ' s') +
+        (o.went_back ? '; the numbering went back once' : '')]]));
+}
+function certificateView(exchanges) {
+  const x = exchanges.find((e) => e.tls && (e.tls.refused || e.tls.issuer_sent === false)), t = x && x.tls;
+  return t ? section('Certificate', el('p', { class: 'now-meta' }, badge(t.refused ? 'error' : 'ok', t.refused ? 'Refused, nothing was requested' : 'Accepted')),
+    facts([...t.causes.map((c) => ['Cause', c.text]), ['Cause', t.refused && !t.causes.length ? 'Could not be determined' : ''], ...t.possible.map((c) => ['Possible explanation', c.text]),
+      ['Limit', t.first_problem_only ? 'Only the first problem is reported. There can be others.' : ''], ['Not checked', t.not_checked.map((c) => c === 'hostname' ? 'the host name' : c).join(', ')],
+      ['Added by this computer', t.issuer_sent === false ? 'The certificate that issued the server\'s own, which the server did not send' : ''], ['Reported by', t.backend + (t.code ? ', code ' + t.code : '')]])) : null;
+}
+function profileText(a) {
+  const f = a.detected, q = a.profile;
+  if (f.codec !== 'aac' || !q) return '';
+  return (f.profile ? f.profile + (f.profile_basis === 'core' ? ' in the frame headers' : ', stated in the configuration') : 'Not known') + (q.verdict ? '. Declared profile: ' + FORMAT_VERDICT[q.verdict] : '');
+}
 function streamView(s) {
   const out = [section('Stream', facts([
     ['Type', { hls: 'HLS', icy: 'Shoutcast or Icecast', audio: 'Plain audio', unknown: 'Not recognized' }[s.kind] || s.kind],
     ['Address', el('span', { class: 'mono' }, s.url)], ['Final address', s.final_url !== s.url ? el('span', { class: 'mono' }, s.final_url) : ''],
     ['Content type', s.content_type], ['ICY name', s.icy && s.icy.name], ['Genre', s.icy && s.icy.genre], ['Declared bitrate', s.icy && s.icy.bitrate && s.icy.bitrate + ' kbps'],
     ['StreamTitle', s.icy && s.icy.stream_title], ['Title encoding', s.icy && s.icy.encoding], ['ICY metadata', s.icy ? (s.icy.metaint ? s.icy.blocks + ' blocks read, one every ' + s.icy.metaint + ' bytes' : backend.api ? 'Not offered, or hidden from web pages' : 'Not offered') : '']]))];
+  if (s.partial) out.push(section('Incomplete answer', el('p', {}, s.partial.bytes + ' bytes arrived before the transfer broke off.' + ({ playlist: ' They look like a playlist' + (s.partial.segments === null ? '.' : ' with ' + s.partial.segments + ' segments so far.'),
+    audio: ' They look like audio.', 'web page': ' They look like a web page.', text: ' They look like text.' }[s.partial.looks_like] || ''))));
   if (s.audio) out.push(audioView(s.audio));
   if (s.protection) out.push(protectionView(s.protection));
   if (s.media) {
     const m = s.media, last = m.segments.slice(-12);
-    out.push(section('Playlist, newest segment last',
+    out.push(lifeView(m), section('Playlist, newest segment last',
       el('div', { class: 'strip' }, last.map((x) => el('div', { class: 'seg ' + x.class }, el('b', {}, { song: 'Song', ad: 'Ad', promo: 'Promo', boundary: 'Boundary', unknown: 'Untagged' }[x.class]),
         el('span', {}, [x.artist, x.artist === x.title ? '' : x.title].filter(Boolean).join(' - ')), el('span', { class: 'mono' }, '#' + (x.file_number >= 0 ? x.file_number : x.sequence) + ', ' + x.duration + ' s' + (x.encryption ? ', ' + x.encryption : ''))))),
     ), facts([['Playback', m.live ? 'Live' : 'Ended'], ['Target duration', m.target_duration >= 0 ? m.target_duration + ' s' : 'Missing'], ['Media sequence', m.media_sequence >= 0 ? String(m.media_sequence) : 'Missing'],
@@ -237,7 +263,7 @@ function streamView(s) {
   }
   if (s.segment) {
     const g = s.segment;
-    out.push(section('Newest segment', g.error ? el('p', { class: 'error' }, g.error.message) : facts([
+    out.push(section('Newest segment', g.error ? el('p', { class: 'error' }, (g.partial_bytes == null ? '' : 'Broke off after ' + g.partial_bytes + ' bytes. ') + g.error.message) : facts([
       ['Container', g.container], ['ID3 tags', g.id3.present ? String(g.id3.tags) + (g.id3.complete ? '' : ', cut short') : 'None'], ['Title', g.id3.title], ['Artist', g.id3.artist],
       ['Frames', g.id3.frames.join(', ')], ['Timestamp', g.id3.timestamp_90khz != null ? (g.id3.timestamp_90khz / 90000).toFixed(3) + ' s' : '']])));
   }
@@ -261,10 +287,10 @@ function latencyView(d, exchanges) {
   const shown = PHASES.map((p, i) => [...p, i]).filter(([k]) => rows.some((r) => r.parts[k] > 0));
   const setup = PHASES.slice(0, 3).filter(([k]) => d.samples.some((s) => s.timings[k] != null));
   const st = d.first_byte, e = d.live_edge;
-  return [section('Time to first byte',
+  return [d.kind === 'latency' && d.playlist ? lifeView(d.playlist) : null, section('Time to first byte',
     facts([['Median', st && st.median != null ? st.median + ' ms' : 'Not measured'], ['Range', st && st.min != null ? st.min + ' to ' + st.max + ' ms' : ''],
       ['Connection setup', setupText(exchanges)],
-      ['Live edge', e ? (e.stalled ? 'Stalled: no new segment in ' + e.observed_s + ' s' : 'Moved ' + e.advanced_s + ' s of audio in ' + e.observed_s + ' s') : ''],
+      ['Live edge', e ? (e.complete ? 'No movement, the playlist is complete' : e.stalled ? 'Stalled: no new segment in ' + e.observed_s + ' s' : 'Moved ' + e.advanced_s + ' s of audio in ' + e.observed_s + ' s') : ''],
       ['Mean offset', d.mean_offset_s != null ? (d.mean_offset_s >= 0 ? d.mean_offset_s + ' s ahead of this stream' : -d.mean_offset_s + ' s behind this stream') : '']])),
   measured ? el('div', { class: 'chart' },
     shown.length > 1 ? el('div', { class: 'legend' }, shown.map(([, n, i]) => el('span', {}, el('i', { class: 'f' + (i + 1) }), n))) : null,
@@ -298,11 +324,12 @@ function requestView(x) {
   const formatted = x.body ? pretty(x.body) : null;
   const inside = el('div', { class: 'inside' });
   const d = el('details', {}, el('summary', {}, el('span', {}, x.label), el('span', { class: 'mono' },
-    [x.error ? x.error.code : 'HTTP ' + x.status, x.bytes + ' bytes' + (x.truncated ? ' read' : ''), x.timings.total_ms != null ? x.timings.total_ms + ' ms' : ''].filter(Boolean).join('  '))), inside);
+    [x.outcome === 'interrupted' ? 'HTTP ' + x.status + ', interrupted' : x.error ? x.error.code : 'HTTP ' + x.status, x.bytes + ' bytes' + (x.truncated ? ' read' : ''), x.timings.total_ms != null ? x.timings.total_ms + ' ms' : ''].filter(Boolean).join('  '))), inside);
   d.addEventListener('toggle', () => {
     if (!d.open || inside.childNodes.length) return;
     inside.append(facts([['Address', el('span', { class: 'mono' }, x.url)], ['Final address', x.final_url !== x.url ? el('span', { class: 'mono' }, x.final_url) : ''], ['Server address', x.remote_ip],
-      ['Problem', x.error ? x.error.message : '']]));
+      ['Problem', x.error ? x.error.message : ''], ['Failed during', x.failed_during && x.failed_during.replace('_', ' ')], ['Addresses tried', x.addresses_tried && x.addresses_tried.length > 1 && x.addresses_tried.join(', ')],
+      ['End of the answer', x.end_seen === false ? 'Not verifiable. The server gave no length, so a cut would look the same.' : '']]));
     if (x.redirects.length > 1) inside.append(table([num('Hop'), num('Status'), 'Address'], x.redirects.map((h, i) => [i + 1, h.status || 'hidden', el('span', { class: 'mono' }, h.url)])));
     if (x.body) {
       body.textContent = formatted || x.body;
@@ -335,6 +362,7 @@ function showResult(id, d) {
   if (d.error) parts.push(el('p', { class: 'error' }, d.error.message));
   if (d.now_playing && !(d.status === 'failed' && !d.now_playing.source)) parts.push(nowView(d.now_playing));
   if (d.warnings.length) parts.push(el('ul', { class: 'warnings' }, d.warnings.map((w) => el('li', {}, w))));
+  parts.push(certificateView(d.exchanges));
   if (d.events) parts.push(d.events.length ? eventsView(d.events) : el('p', { class: 'quiet' }, 'No changes were recorded.'));
   if (d.sources && d.sources.length) parts.push(sourcesView(d.sources));
   if (d.station) parts.push(stationView(d.station, id));

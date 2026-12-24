@@ -88,6 +88,13 @@ Block audioBlock(const json& a) {
     for (const auto& m : at(a, "mismatched")) fields += (fields.empty() ? ": " : ", ") + word(std::vector<std::pair<const char*, const char*>>{{"sample_rate", "sample rate"}}, str(m));
     b.fact("Result", word(results, str(a, "result")) + fields);
     b.fact("Detected", str(a, "format").empty() ? "" : str(a, "format") + (str(f, "profile").empty() ? "" : ", " + str(f, "profile")) + (str(f, "confidence") == "confirmed" ? "" : " (audio not confirmed)"));
+    if (str(f, "codec") == "aac") {
+        const std::string p = str(f, "profile"), basis = str(f, "profile_basis");
+        const json& q = at(a, "profile");
+        const std::string said = word(verdicts, str(q, "verdict"));
+        b.fact("AAC profile", (p.empty() ? "not known" : p + (basis == "core" ? " in the frame headers" : ", stated in the configuration")) + (said.empty() ? "" : ". Declared profile: " + said));
+        b.fact("Profile note", str(q, "note"));
+    }
     b.fact("Video", at(f, "video") == true ? "yes" : "");
     if (const json& t = at(a, "track"); t.is_object()) b.fact("Audio track", "separate playlist" + (str(t, "name").empty() ? "" : ", " + str(t, "name")) + (str(t, "language").empty() ? "" : ", " + str(t, "language")));
     b.fact("Sample rate", at(f, "sample_rate").is_number() ? str(f, "sample_rate") + (at(f, "core_only") == true ? " Hz (AAC core)" : " Hz") : "");
@@ -158,6 +165,46 @@ Block protectionBlock(const json& p) {
     for (const auto& x : at(p, "evidence")) b.rows.push_back({str(x, "kind"), str(x, "source"), str(x, "text")});
     return b;
 }
+std::string lifecycleName(const json& m) {
+    return word({{"live", "Live"}, {"event", "Growing event"}, {"stalled", "Stalled"}, {"recording", "Probably a recording"}, {"final_window", "Probably the end of a stopped stream"},
+                 {"ended", "Complete, kind not known"}, {"contradictory", "Contradictory"}}, str(at(m, "lifecycle"), "state"));
+}
+void lifecycleFacts(const json& m, Block& b) {
+    const json &l = at(m, "lifecycle"), &d = at(m, "declared"), &o = at(m, "observed");
+    if (!l.is_object()) return;
+    b.fact("State", lifecycleName(m) + " (" + str(l, "basis") + ")");
+    b.fact("State note", str(l, "note"));
+    for (const auto& c : at(l, "contradictions")) b.fact("Contradiction", str(c));
+    std::string said = at(d, "playlist_type").is_null() ? "no type" : "type " + str(d, "playlist_type");
+    said += at(d, "end_tag") == true ? ", end tag" : ", no end tag";
+    if (const json& s = at(d, "start"); s.is_object()) said += ", start at " + str(s, "time_offset") + " s" + (at(s, "precise") == true ? " (precise)" : "");
+    b.fact("Declared", said);
+    std::string seen = str(o, "segment_count") + " segments, " + str(o, "duration_s") + " s in total";
+    if (at(o, "changed").is_boolean())
+        seen += at(o, "changed") == true ? "; " + str(o, "segments_added") + " added and " + str(o, "segments_removed") + " removed in " + str(o, "seconds") + " s" : "; no change in " + str(o, "seconds") + " s";
+    b.fact("Observed", seen + (at(o, "went_back") == true ? "; the numbering went back once" : ""));
+}
+// Certificates matter only when they stop a request, or when this computer had to help out.
+Block certificateBlock(const json& exchanges) {
+    Block b{"Certificate", {}, {}, {}};
+    if (exchanges.is_array()) for (const auto& x : exchanges) {
+        const json& t = at(x, "tls");
+        const bool refused = at(t, "refused") == true, helped = at(t, "issuer_sent") == false;
+        if (!refused && !helped) continue;
+        b.fact("Result", refused ? "refused, nothing was requested" : "accepted");
+        for (const auto& c : at(t, "causes")) b.fact("Cause", str(c, "text"));
+        if (refused && at(t, "causes").empty()) b.fact("Cause", "could not be determined");
+        for (const auto& c : at(t, "possible")) b.fact("Possible explanation", str(c, "text"));
+        if (at(t, "first_problem_only") == true) b.fact("Limit", "Only the first problem is reported. There can be others.");
+        std::string open;
+        for (const auto& c : at(t, "not_checked")) open += str(c) == "hostname" ? "the host name" : str(c);
+        b.fact("Not checked", open);
+        b.fact("Added by this computer", helped ? "the certificate that issued the server's own, which the server did not send" : "");
+        b.fact("Reported by", str(t, "backend") + (at(t, "code").is_null() ? "" : ", code " + str(t, "code")));
+        break;
+    }
+    return b;
+}
 void streamBlocks(const json& s, std::vector<Block>& out) {
     Block b{"Stream", {}, {}, {}};
     b.fact("Type", str(s, "kind"));
@@ -172,6 +219,9 @@ void streamBlocks(const json& s, std::vector<Block>& out) {
         b.fact("StreamTitle", str(i, "stream_title"));
         b.fact("Title encoding", str(i, "encoding"));
     }
+    if (const json& p = at(s, "partial"); p.is_object())
+        b.fact("Incomplete answer", str(p, "bytes") + " bytes arrived before the transfer broke off" + (str(p, "looks_like") == "unknown" ? "" : ". They look like " + std::string(str(p, "looks_like") == "playlist" ? "a playlist" : str(p, "looks_like") == "web page" ? "a web page" : str(p, "looks_like"))) +
+               (at(p, "segments").is_number() ? " with " + str(p, "segments") + " segments so far" : ""));
     if (const json& g = at(s, "segment"); g.is_object()) {
         b.fact("Segment container", str(g, "container"));
         const json& id3 = at(g, "id3");
@@ -184,6 +234,7 @@ void streamBlocks(const json& s, std::vector<Block>& out) {
     if (const json& m = at(s, "media"); m.is_object()) {
         Block p{"Media playlist", {}, {"Sequence", "Class", "Seconds", "Artist", "Title", "Spot id", "Encryption"}, {}};
         p.fact("Live", str(m, "live"));
+        lifecycleFacts(m, p);
         p.fact("Target duration", known(m, "target_duration", " s"));
         p.fact("Media sequence", known(m, "media_sequence"));
         p.fact("Segments", str(m, "segment_count"));
@@ -206,8 +257,9 @@ Block latencyBlock(const json& d, const json& exchanges) {
     }
     if (const json& e = at(d, "live_edge"); e.is_object()) {
         b.fact("Seconds per segment", str(e, "seconds_per_segment"));
-        b.fact("Live edge", at(e, "stalled") == true ? "stalled" : "advanced " + str(e, "advanced_s") + " s in " + str(e, "observed_s") + " s");
+        b.fact("Live edge", at(e, "stalled") == true ? "stalled" : at(e, "complete") == true ? "none, the playlist is complete" : "advanced " + str(e, "advanced_s") + " s in " + str(e, "observed_s") + " s");
     }
+    lifecycleFacts(at(d, "playlist"), b);
     b.fact("Mean offset", at(d, "mean_offset_s").is_null() ? "" : str(d, "mean_offset_s") + " s");
     for (const auto& s : at(d, "samples")) {
         const json& t = at(s, "timings");
@@ -219,7 +271,7 @@ Block latencyBlock(const json& d, const json& exchanges) {
 Block requestsBlock(const json& list) {
     Block b{"Requests", {}, {"Request", "Status", "Bytes", "First byte ms", "Address"}, {}};
     for (const auto& x : list)
-        b.rows.push_back({str(x, "label"), at(x, "error").is_null() ? str(x, "status") : str(at(x, "error"), "code"), str(x, "bytes"),
+        b.rows.push_back({str(x, "label"), at(x, "error").is_null() ? str(x, "status") : str(x, "outcome") == "interrupted" ? str(x, "status") + ", interrupted" : str(at(x, "error"), "code"), str(x, "bytes"),
                           str(at(x, "timings"), "first_byte_ms"), str(x, "final_url")});
     return b;
 }
@@ -238,6 +290,7 @@ std::vector<Block> blocks(const json& d, bool requests) {
     if (at(d, "station").is_object()) v.push_back(stationBlock(at(d, "station")));
     if (at(d, "sources").is_array() && !at(d, "sources").empty()) v.push_back(sourcesBlock(at(d, "sources")));
     if (at(d, "stream").is_object()) streamBlocks(at(d, "stream"), v);
+    v.push_back(certificateBlock(at(d, "exchanges")));
     if (kind == "latency") v.push_back(latencyBlock(d, at(d, "exchanges")));
     if (at(d, "latency").is_object()) v.push_back(latencyBlock(at(d, "latency"), at(d, "exchanges")));
     if (const json& c = at(d, "chains"); c.is_array() && !c.empty()) {
@@ -401,10 +454,13 @@ std::string renderCsv(const json& d) {
     std::vector<std::string> names, values;
     if (const json& s = at(d, "stream"); s.is_object() && (at(s, "protection").is_object() || at(s, "audio").is_object())) {
         const json &p = at(s, "protection"), &a = at(s, "audio");
-        names = {"Stream format", "Format result", "Protection", "Protection confidence", "Key systems", "Key server", "Audio inspection"};
+        names = {"Stream format", "Format result", "Protection", "Protection confidence", "Key systems", "Key server", "Audio inspection", "Playlist state", "Newest segment"};
+        const json& g = at(s, "segment");
+        const std::string piece = !g.is_object() ? "not read" : at(g, "error").is_null() ? "read" : at(g, "partial_bytes").is_null() ? "failed" : "interrupted";
         std::string systems;
         for (const auto& x : at(p, "systems")) systems += (systems.empty() ? "" : "; ") + str(x, "name");
-        values = {str(a, "format"), str(a, "result"), str(p, "class"), str(p, "confidence"), systems, str(at(p, "key_endpoint"), "state"), str(at(p, "inspection"), "how")};
+        values = {str(a, "format"), str(a, "result"), str(p, "class"), str(p, "confidence"), systems, str(at(p, "key_endpoint"), "state"), str(at(p, "inspection"), "how"),
+                  str(at(at(s, "media"), "lifecycle"), "state"), piece};
     }
     const auto with = [](std::vector<std::string> r, const std::vector<std::string>& more) { r.insert(r.end(), more.begin(), more.end()); return r; };
     for (const auto& [k, h] : main)

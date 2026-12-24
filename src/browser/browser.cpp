@@ -72,22 +72,25 @@ public:
         r.status = head["status"].get<long>();
         r.url = getString(head, "url");
         r.headers_hidden = true;
+        r.answered = true;
         for (const auto& [k, v] : head["headers"].items()) r.headers.emplace_back(lower(k), headerText(v.get<std::string>()));
         int n;
         unsigned char* p = nullptr;
         while ((n = hostRead(&p)) > 0) {
             r.body.append(reinterpret_cast<char*>(p), static_cast<size_t>(n));
+            r.received += static_cast<size_t>(n);
             std::free(p);
             if (r.body.size() > req.max_body) {
                 r.body.resize(req.max_body);
                 r.truncated = true;
+                r.stopped_by = "size_limit";
                 if (!req.enough) {
                     r.body.clear();
                     r.error = {ErrorCode::TooLarge, "The response exceeded " + std::to_string(req.max_body) + " bytes."};
                 }
                 break;
             }
-            if (req.enough && req.enough(r)) { r.truncated = true; break; }
+            if (req.enough && req.enough(r)) { r.truncated = true; r.stopped_by = "enough"; break; }
         }
         poll_();
         json end;
@@ -96,9 +99,18 @@ public:
         r.timings.total = end["total"].get<double>();
         if (n < 0) {
             // As in the program, an endless body that hit the time limit is still useful.
-            if (req.enough && !r.body.empty() && getString(end["error"], "code") == "timeout") r.truncated = true;
-            else { r.body.clear(); fail(r, end["error"]); }
-        }
+            if (req.enough && !r.body.empty() && getString(end["error"], "code") == "timeout") { r.truncated = true; r.stopped_by = "time_limit"; }
+            else {
+                // The server did answer. A browser hides the reason for the break, but not that it came after the headers.
+                fail(r, end["error"]);
+                if (r.error.code != ErrorCode::Cancelled) {
+                    r.broke = r.error.code == ErrorCode::Timeout ? "timeout" : "unknown";
+                    r.phase = "body";
+                    r.partial = std::move(r.body);
+                }
+                r.body.clear();
+            }
+        } else if (n == 0 && !r.header("content-length").empty() && r.header("content-encoding").empty()) r.end_seen = 1;
         return r;
     }
 

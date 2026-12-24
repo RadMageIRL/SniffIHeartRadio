@@ -174,7 +174,7 @@ FetchResult fetch(Transport& t, HttpRequest req, const NetPolicy& policy, const 
         if (Error e = policy.check(cur)) { r.response = {}; r.response.error = e; return r; }
         req.url = r.final_url = cur.str();
         r.response = t.fetchOnce(req, policy, cancel);
-        if (!r.response.error && !r.response.url.empty()) {
+        if (!r.response.url.empty()) {  // also when the transfer broke off, since a part of the answer is kept
             // Only the end of the chain is visible, so the policy can judge it only now.
             Url end;
             Error e = parseUrl(r.response.url, end);
@@ -186,7 +186,7 @@ FetchResult fetch(Transport& t, HttpRequest req, const NetPolicy& policy, const 
             return r;
         }
         Hop hop{req.url, r.response.status, r.response.header("location"), r.response.timings};
-        const bool redirect = !r.response.error && !hop.location.empty() &&
+        const bool redirect = (!r.response.error || r.response.interrupted()) && !hop.location.empty() &&
             (hop.status == 301 || hop.status == 302 || hop.status == 303 || hop.status == 307 || hop.status == 308);
         r.hops.push_back(hop);
         if (!redirect) return r;
@@ -200,6 +200,18 @@ FetchResult fetch(Transport& t, HttpRequest req, const NetPolicy& policy, const 
             return r;
         }
         cur = next;
+    }
+}
+
+const char* outcomeName(const HttpResponse& r) {
+    switch (r.error.code) {
+        case ErrorCode::None: return r.status >= 400 ? "http_error" : r.truncated ? "sampled" : "complete";
+        case ErrorCode::Cancelled: return "cancelled";
+        case ErrorCode::BlockedDestination: return "blocked";
+        case ErrorCode::BrowserBlocked: return "browser_blocked";
+        case ErrorCode::TooLarge: return "too_large";
+        case ErrorCode::TooManyRedirects: case ErrorCode::BadRedirect: return "redirect_error";
+        default: return r.interrupted() ? "interrupted" : r.phase == "headers" ? "incomplete_headers" : "no_response";
     }
 }
 
@@ -259,11 +271,16 @@ HttpResponse ReplayTransport::fetchOnce(const HttpRequest& req, const NetPolicy&
         const ErrorCode c = err == "timeout" ? ErrorCode::Timeout : err == "dns" ? ErrorCode::Dns
                           : err == "tls" ? ErrorCode::Tls : ErrorCode::Connect;
         res.error = {c, "Recorded failure: " + err};
+        res.phase = err == "timeout" ? "request" : err == "dns" ? "name_lookup" : err == "tls" ? "tls" : "connect";
+        if (hit->contains("tls")) res.tls = (*hit)["tls"];
         return res;
     }
     long long status = 200;
     getInt(*hit, "status", status);
     res.status = static_cast<long>(status);
+    res.answered = true;
+    if (hit->contains("tried") && (*hit)["tried"].is_array())
+        for (const auto& a : (*hit)["tried"]) if (a.is_string()) res.tried.push_back(a.get<std::string>());
     if (hit->contains("headers") && (*hit)["headers"].is_object())
         for (const auto& [k, v] : (*hit)["headers"].items())
             if (v.is_string()) res.headers.emplace_back(lower(k), v.get<std::string>());
@@ -272,14 +289,25 @@ HttpResponse ReplayTransport::fetchOnce(const HttpRequest& req, const NetPolicy&
         res.body.append(full, i, 512);
         if (res.body.size() >= req.max_body) {
             res.truncated = res.body.size() < full.size() || res.body.size() > req.max_body;
+            res.received = res.body.size();
             res.body.resize(req.max_body);
+            if (res.truncated) res.stopped_by = "size_limit";
             if (res.truncated && !req.enough) {
                 res.error = {ErrorCode::TooLarge, "The response exceeded " + std::to_string(req.max_body) + " bytes."};
                 res.body.clear();
             }
             break;
         }
-        if (req.enough && req.enough(res)) { res.truncated = res.body.size() < full.size(); break; }
+        if (req.enough && req.enough(res)) { if ((res.truncated = res.body.size() < full.size())) res.stopped_by = "enough"; break; }
+    }
+    if (!res.received) res.received = res.body.size();
+    // "cut" plays a transfer that breaks off after the recorded bytes: short, reset, timeout or unknown.
+    if (const std::string cut = getString(*hit, "cut"); !cut.empty() && !res.error && !res.truncated) {
+        res.broke = cut;
+        res.phase = "body";
+        res.partial = std::move(res.body);
+        res.body.clear();
+        res.error = {cut == "timeout" ? ErrorCode::Timeout : ErrorCode::Network, "Recorded failure: the transfer broke off."};
     }
     return res;
 }

@@ -59,7 +59,7 @@ export class Host {
         if (done) return 0;
         if (value.length) return value;
       }
-    } catch { this.failed(); return -1; }
+    } catch { this.failed(true); return -1; }
   }
 
   finish() {
@@ -68,10 +68,12 @@ export class Host {
     return JSON.stringify({ first_byte: this.firstByte, total: performance.now() - this.started, error: this.error });
   }
 
-  failed() {
+  // `answered`: the headers had arrived, so the server was reached and lets this page read it.
+  failed(answered = false) {
     clearTimeout(this.timer);
     this.error = this.cancelled ? { code: 'cancelled', message: 'Cancelled.' }
       : this.timedOut ? { code: 'timeout', message: 'The server did not answer in time.' }
+        : answered ? { code: 'network', message: 'The server answered, but the transfer broke off. A browser does not say why.' }
         : { code: 'browser_blocked', message: 'The browser could not read this address. The server may be unreachable, or it does not let web pages read it. A browser does not say which.' + NEEDS_PROGRAM };
     return JSON.stringify({ error: this.error });
   }

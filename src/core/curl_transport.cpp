@@ -2,15 +2,18 @@
 // from the same diagnostic reuse connections.
 #include <curl/curl.h>
 
+#include <cerrno>
 #include <cstring>
 #include <mutex>
 
 #include "sniff/net.h"
+#include "sniff/tls.h"
 
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #else
+#include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #endif
@@ -18,17 +21,25 @@
 namespace sniff {
 namespace {
 
+#ifdef _WIN32
+constexpr long kReset = WSAECONNRESET;
+#else
+constexpr long kReset = ECONNRESET;
+#endif
+
 struct State {
     const HttpRequest* req = nullptr;
     const NetPolicy* policy = nullptr;
     const CancelToken* cancel = nullptr;
     HttpResponse res;
+    std::string chain;  // the line about the certificates that the patched libcurl logs
     bool blocked = false, stopped = false, overflow = false;
 };
 
 size_t onBody(char* p, size_t s, size_t n, void* u) {
     auto& st = *static_cast<State*>(u);
     const size_t len = s * n;
+    st.res.received += len;
     const size_t room = st.req->max_body - st.res.body.size();
     st.res.body.append(p, len < room ? len : room);
     if (len > room) { st.overflow = true; return CURL_WRITEFUNC_ERROR; }
@@ -39,12 +50,21 @@ size_t onBody(char* p, size_t s, size_t n, void* u) {
 size_t onHeader(char* p, size_t s, size_t n, void* u) {
     auto& st = *static_cast<State*>(u);
     const std::string line(p, s * n);
-    if (line.rfind("HTTP/", 0) == 0 || line.rfind("ICY ", 0) == 0) { st.res.headers.clear(); return s * n; }
+    if (line.rfind("HTTP/", 0) == 0 || line.rfind("ICY ", 0) == 0) { st.res.headers.clear(); st.res.answered = false; return s * n; }
+    if (line == "\r\n" || line == "\n") { st.res.answered = true; return s * n; }
     const size_t c = line.find(':');
     if (c != std::string::npos && st.res.headers.size() < 100)
         st.res.headers.emplace_back(lower(trim(line.substr(0, c))), toUtf8(trim(line.substr(c + 1))));
     return s * n;
 }
+
+#ifdef _WIN32
+int onLog(CURL*, curl_infotype type, char* p, size_t n, void* u) {
+    static constexpr std::string_view kMark = "SniffIHeartRadio chain:";
+    if (type == CURLINFO_TEXT && std::string_view(p, n).substr(0, kMark.size()) == kMark) static_cast<State*>(u)->chain.assign(p, n);
+    return 0;
+}
+#endif
 
 int onProgress(void* u, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
     return static_cast<State*>(u)->cancel->cancelled() ? 1 : 0;
@@ -63,6 +83,10 @@ curl_socket_t onOpen(void* u, curlsocktype, struct curl_sockaddr* a) {
         ok = st.policy->allowsV6(reinterpret_cast<const std::uint8_t*>(&s.sin6_addr));
     }
     if (!ok) { st.blocked = true; return CURL_SOCKET_BAD; }
+    char text[INET6_ADDRSTRLEN] = "";
+    const void* raw = a->family == AF_INET ? static_cast<const void*>(&reinterpret_cast<const sockaddr_in*>(&a->addr)->sin_addr)
+                                           : static_cast<const void*>(&reinterpret_cast<const sockaddr_in6*>(&a->addr)->sin6_addr);
+    if (st.res.tried.size() < 16 && inet_ntop(a->family, raw, text, sizeof text)) st.res.tried.push_back(text);
     return socket(a->family, a->socktype, a->protocol);
 }
 
@@ -109,6 +133,9 @@ public:
         // request them outside the destination policy, and the wait would count as TLS time. For the same reason
         // the release's libcurl is patched not to fetch missing issuers (third_party/curl).
         curl_easy_setopt(h_, CURLOPT_SSL_OPTIONS, static_cast<long>(CURLSSLOPT_NATIVE_CA | CURLSSLOPT_NO_REVOKE));
+        curl_easy_setopt(h_, CURLOPT_VERBOSE, 1L);  // onLog keeps the one line about the certificate chain
+        curl_easy_setopt(h_, CURLOPT_DEBUGFUNCTION, onLog);
+        curl_easy_setopt(h_, CURLOPT_DEBUGDATA, &st);
 #endif
         const CURLcode rc = curl_easy_perform(h_);
         curl_slist_free_all(hdr);
@@ -144,11 +171,16 @@ private:
         if (first > 0) r.timings.first_byte = ms(first);
         r.timings.total = ms(total);
 
-        if (rc == CURLE_OK) return;
+        readTls(st, rc, err);
+        long version = 0;
+        curl_easy_getinfo(h_, CURLINFO_HTTP_VERSION, &version);
+        // Without a length or chunk marks, HTTP/1 ends an answer by closing the connection, and a cut looks the same.
+        if (rc == CURLE_OK) r.end_seen = version >= CURL_HTTP_VERSION_2_0 || !r.header("content-length").empty() || lower(r.header("transfer-encoding")).find("chunked") != std::string::npos;
+        if (rc == CURLE_OK && (r.answered || r.status == 0)) return;
         if (st.cancel->cancelled()) { fail(r, ErrorCode::Cancelled, "Cancelled."); return; }
-        if (st.stopped) { r.truncated = true; return; }
+        if (st.stopped) { r.truncated = true; r.stopped_by = "enough"; return; }
         if (st.overflow || (rc == CURLE_OPERATION_TIMEDOUT && r.status > 0 && !r.body.empty())) {
-            if (st.req->enough) { r.truncated = true; return; }
+            if (st.req->enough) { r.truncated = true; r.stopped_by = st.overflow ? "size_limit" : "time_limit"; return; }
             if (st.overflow) {
                 fail(r, ErrorCode::TooLarge, "The response exceeded " + std::to_string(st.req->max_body) + " bytes.");
                 return;
@@ -158,6 +190,17 @@ private:
             fail(r, ErrorCode::BlockedDestination, "The host resolves to a private, local or reserved address.");
             return;
         }
+        const bool certificate = rc == CURLE_PEER_FAILED_VERIFICATION, secure = lower(st.req->url.substr(0, 6)) == "https:";
+        r.phase = r.answered ? "body" : r.status > 0 ? "headers" : r.timings.reused ? "request" : rc == CURLE_COULDNT_RESOLVE_HOST || dns <= 0 ? "name_lookup" : con <= 0 ? "connect" : secure && tls <= 0 ? "tls" : "request";
+        if (r.phase == "headers") { r.end_seen = -1; fail(r, rc == CURLE_OPERATION_TIMEDOUT ? ErrorCode::Timeout : ErrorCode::Network, "The connection ended inside the response headers."); return; }
+        if (r.answered) {  // headers arrived, so this is an answer that broke off and not an unreachable server
+            long code = 0;
+            curl_easy_getinfo(h_, CURLINFO_OS_ERRNO, &code);
+            r.broke = rc == CURLE_OPERATION_TIMEDOUT ? "timeout" : rc == CURLE_PARTIAL_FILE ? "short" : rc == CURLE_RECV_ERROR && code == kReset ? "reset" : "unknown";
+            r.partial = std::move(r.body);
+            fail(r, r.broke == "timeout" ? ErrorCode::Timeout : ErrorCode::Network, printable(redact(*err ? err : curl_easy_strerror(rc))));
+            return;
+        }
         ErrorCode c = ErrorCode::Network;
         if (rc == CURLE_COULDNT_RESOLVE_HOST) c = ErrorCode::Dns;
         else if (rc == CURLE_COULDNT_CONNECT) c = ErrorCode::Connect;
@@ -165,7 +208,23 @@ private:
         else if (rc == CURLE_SSL_CONNECT_ERROR || rc == CURLE_PEER_FAILED_VERIFICATION || rc == CURLE_SSL_CACERT_BADFILE)
             c = ErrorCode::Tls;
         else if (rc == CURLE_URL_MALFORMAT) c = ErrorCode::InvalidInput;
-        fail(r, c, printable(redact(*err ? err : curl_easy_strerror(rc))));
+        std::string text = printable(redact(*err ? err : curl_easy_strerror(rc)));
+        if (certificate) text = describeTls(r.tls) + " (" + text + ")";
+        else if ((r.phase == "connect") && r.tried.size() > 1) text += ". " + std::to_string(r.tried.size()) + " addresses were tried.";
+        fail(r, c, std::move(text));
+    }
+    void readTls(State& st, CURLcode rc, const char* err) const {
+        auto& r = st.res;
+        const bool refused = rc == CURLE_PEER_FAILED_VERIFICATION;
+        if (lower(st.req->url.substr(0, 6)) != "https:" || (r.timings.reused && !refused) || (r.timings.tls <= 0 && !refused)) return;
+        const char* name = curl_version_info(CURLVERSION_NOW)->ssl_version;
+        const std::string backend = name ? name : "";
+        if (backend.rfind("OpenSSL", 0) == 0) {
+            long verify = 1;
+            curl_easy_getinfo(h_, CURLINFO_SSL_VERIFYRESULT, &verify);
+            r.tls = tlsFromOpenssl(verify, refused, err);
+        } else if (backend.find("Schannel") != std::string::npos) r.tls = tlsFromSchannel(st.chain, refused);
+        else r.tls = tlsUnknown(clip(backend, 40), refused);
     }
     static void fail(HttpResponse& r, ErrorCode c, std::string m) {
         r.error = {c, std::move(m)};

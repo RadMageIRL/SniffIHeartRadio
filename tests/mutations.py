@@ -2,7 +2,8 @@
 the project, and at least one suite must fail. The working tree is never touched.
 Usage: python tests/mutations.py <scratch dir> [first letters of mutant names, or 1/2 and 2/2 to split the run]
 Set SNIFF_WASM to the folder with sniff.js to include the browser edition's scripts, and SNIFF_CURL_PREFIX
-to test with the libcurl of the release."""
+to test with the libcurl of the release. With SNIFF_WASM_BUILD=1 the script builds the WebAssembly module itself
+(emcmake must be on the path) and builds it again for each mutant of src/browser. Those are skipped otherwise."""
 import hashlib
 import os
 import pathlib
@@ -10,10 +11,12 @@ import shutil
 import subprocess
 import sys
 
+sys.stdout.reconfigure(encoding="utf8", errors="replace")  # failure texts can hold any character
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORK = pathlib.Path(sys.argv[1]).resolve() / "mutation"
 ONLY = sys.argv[2] if len(sys.argv) > 2 else ""
 WASM = os.environ.get("SNIFF_WASM", "")
+OWN_WASM = os.environ.get("SNIFF_WASM_BUILD", "") == "1"
 JOBS = os.environ.get("JOBS", "6")
 C, W, L = "src/core/", "src/web/", "src/cli/"
 MUTANTS = [  # name, file, original text, changed text
@@ -78,7 +81,7 @@ MUTANTS = [  # name, file, original text, changed text
     ("browser monitor ignores stop", "web/browser/host.js", "cancel() { this.cancelled = true;", "cancel() {"),
     ("legacy log keeps tokens", L + "legacy.cpp", "const std::string r = redact(toUtf8(s));", "const std::string r = toUtf8(s);"),
     ("format: two headers are certain", C + "audio.cpp", "kRun = 4", "kRun = 2"),
-    ("format: rate may change", C + "audio.cpp", " || b.rate != a.rate", ""),
+    ("format: rate may change", C + "audio.cpp", "else if (b.rate != a.rate) break;", ""),
     ("format: short run wins", C + "audio.cpp", "if (f.certain) return true;", "return true;"),
     ("format: ID3 not skipped", C + "audio.cpp", 'd.substr(0, 3) == "ID3"; ++i', 'd.substr(0, 3) == "xxx"; ++i'),
     ("format: ADTS layer bits ignored", C + "audio.cpp", "(u8(d, 1) & 0xF6) != 0xF0", "(u8(d, 1) & 0xF0) != 0xF0"),
@@ -105,7 +108,7 @@ MUTANTS = [  # name, file, original text, changed text
     ('verdict: claims without evidence match', C + 'diagnostics.cpp', ': claimed ? "unverified" : "insufficient"', ': claimed ? "match" : "insufficient"'),
     ('verdict: nothing declared is unverified', C + 'diagnostics.cpp', ': claimed ? "unverified" : "insufficient"', ': "unverified"'),
     ('verdict: browser block hidden', C + 'diagnostics.cpp', 'if (st.error.code == ErrorCode::BrowserBlocked) notRead(', 'if (false) notRead('),
-    ('verdict: browser block is only unread', C + 'diagnostics.cpp', 'e.message, e.code == ErrorCode::BrowserBlocked};', 'e.message, false};'),
+    ('verdict: browser block is only unread', C + 'diagnostics.cpp', 'if (e.code == ErrorCode::BrowserBlocked) return {"browser_blocked", what', 'if (false) return {"browser_blocked", what'),
     ('verdict: encryption is only unread', 'src/core/diagnostics.cpp', '" " + why.note), true};', '" " + why.note)};'),
     ('verdict: HE-AAC rate confirmed', C + 'diagnostics.cpp', '!(he && rate != f.sample_rate) && f.codec', 'f.codec'),
     ('verdict: numbers of guessed audio count', C + 'diagnostics.cpp', 'const Verdict v = !f.codec_certain || real <= 0', 'const Verdict v = real <= 0'),
@@ -139,7 +142,7 @@ MUTANTS = [  # name, file, original text, changed text
     ('protect: asset name shown', 'src/core/protect.cpp', 'if (l == "skd") return', 'if (false) return'),
     ('protect: key address keeps its query', 'src/core/protect.cpp', 'uri.substr(0, q) + "?REDACTED"', 'uri'),
     ('protect: account in a key address shown', 'src/core/protect.cpp', "at < s.find('/', host + 3)) s =", "at < s.find('/', host + 3) && false) s ="),
-    ('protect: key addresses stay in the playlist text', 'src/core/diagnostics.cpp', 'redact(clip(hideKeyUris(toUtf8(clip(s.body, kBodyKeep))), kBodyKeep))', 'redact(clip(toUtf8(clip(s.body, kBodyKeep)), kBodyKeep))'),
+    ('protect: key addresses stay in the playlist text', 'src/core/diagnostics.cpp', 'redact(clip(hideKeyUris(toUtf8(clip(shown, kBodyKeep))), kBodyKeep))', 'redact(clip(toUtf8(clip(shown, kBodyKeep)), kBodyKeep))'),
     ('protect: key bytes recorded', 'src/core/diagnostics.cpp', '            return x;\n        }\n        if (!opt.bodies', '        }\n        if (!opt.bodies'),
     ('protect: login challenge shown', 'src/core/diagnostics.cpp', 'h[k] = schemeOf(v) + " REDACTED"', 'h[k] = v'),
     ('protect: license address asked', 'src/core/diagnostics.cpp', 'if (named || std::any_of(p.keys.begin(), p.keys.end(), other)) {', 'if (false) {'),
@@ -184,8 +187,8 @@ MUTANTS = [  # name, file, original text, changed text
     ('protect: other key schemes shown', 'src/core/protect.cpp', 'if (l != "http" && l != "https") return', 'if (false) return'),
     ('protect: only the first key address hidden', 'src/core/protect.cpp', '            done = to;\n        }', '            done = to;\n            break;\n        }'),
     ('protect: manifest read again and again', 'src/core/protect.cpp', '        i = e;  // never look at the same text twice\n', ''),
-    ('protect: manifest body shown', 'src/core/diagnostics.cpp', 'if (s.body.find("ContentProtection") != std::string::npos ||', 'if (false && s.body.find("ContentProtection") != std::string::npos ||'),
-    ('protect: license data shown as hex', 'src/core/diagnostics.cpp', 's.body.substr(0, 320).find("pssh") == std::string::npos && ', ''),
+    ('protect: manifest body shown', 'src/core/diagnostics.cpp', 'if (body.find("ContentProtection") != std::string::npos ||', 'if (false && body.find("ContentProtection") != std::string::npos ||'),
+    ('protect: license data shown as hex', 'src/core/diagnostics.cpp', 'body.substr(0, 320).find("pssh") == std::string::npos && ', ''),
     ('protect: key asked although the master names DRM', 'src/core/diagnostics.cpp', '(master && std::any_of(', '(false && std::any_of('),
     ('protect: key asked although the data names DRM', 'src/core/diagnostics.cpp', 'if (init_read && !s.raw.codec_certain) adopt(detectAudio(init_data.body));', ''),
     ('protect: open start taken for an open segment', 'src/core/diagnostics.cpp', 'if (open_start) s.raw = s.format = {};', ''),
@@ -196,6 +199,80 @@ MUTANTS = [  # name, file, original text, changed text
     ('protect: mono core contradicts stereo', 'src/core/diagnostics.cpp', '!(core && f.channels == 1 && channels == 2)', 'true'),
     ('protect: endless ranges accepted', 'src/core/parse.cpp', 'if (length > kFar || from > kFar) {', 'if (false) {'),
     ('protect: sum of ranges unchecked', 'src/core/parse.cpp', 'if (seg.range_from > kFar) {', 'if (false) {'),
+    ('engine: page does not count bytes', 'src/browser/browser.cpp', 'r.received += static_cast<size_t>(n);', ''),
+    ('engine: page loses the part', 'src/browser/browser.cpp', 'r.partial = std::move(r.body);', ''),
+    ('engine: page does not mark the break', 'src/browser/browser.cpp', 'r.phase = "body";', ''),
+    ('rc3: interruption is a plain failure', C + 'net.cpp', 'default: return r.interrupted() ? "interrupted" :', 'default: return false ? "interrupted" :'),
+    ('rc3: received bytes not counted', C + 'curl_transport.cpp', 'st.res.received += len;', ''),
+    # Not listed, because nothing can tell it apart: 'r.partial = r.body;' in place of the move in curl_transport.cpp.
+    # The next statement there is fail(), which always empties the body.
+    ('rc3: broken body dropped', C + 'curl_transport.cpp', 'r.partial = std::move(r.body);', 'r.body.clear();'),
+    ('rc3: end of the headers not noticed', C + 'curl_transport.cpp', '{ st.res.answered = true; return s * n; }', '{ return s * n; }'),
+    ('rc3: reset not told apart', C + 'curl_transport.cpp', 'code == kReset ? "reset"', 'false ? "reset"'),
+    ('rc3: early end not told apart', C + 'curl_transport.cpp', 'rc == CURLE_PARTIAL_FILE ? "short"', 'false ? "short"'),
+    ('rc3: unverifiable end taken as seen', C + 'curl_transport.cpp', 'r.end_seen = version >= CURL_HTTP_VERSION_2_0 ||', 'r.end_seen = true ||'),
+    ('rc3: headers without an end accepted', C + 'curl_transport.cpp', 'if (rc == CURLE_OK && (r.answered || r.status == 0)) return;', 'if (rc == CURLE_OK) return;'),
+    ('rc3: addresses not recorded', C + 'curl_transport.cpp', 'st.res.tried.push_back(text);', ';'),
+    ('rc3: redirect of a broken answer lost', C + 'net.cpp', '(!r.response.error || r.response.interrupted()) && !hop.location.empty()', '!r.response.error && !hop.location.empty()'),
+    ('rc3: broken error page is a network failure', C + 'diagnostics.cpp', 'if (r.interrupted() && r.status >= 400) return', 'if (false) return'),
+    ('rc3: part of a stream not examined', C + 'diagnostics.cpp', 'if (r.response.interrupted() && r.response.status < 400) keepPart(run, st, r.response, url);', ''),
+    ('rc3: part of a segment not examined', C + 'diagnostics.cpp', 'if (AudioFormat f = detectAudio(s.response.partial); f.codec_certain) s.format = std::move(f);', ''),
+    ('rc3: encrypted part read as audio', C + 'diagnostics.cpp', 's.response.status < 400 && seg.keys.empty() && ', 's.response.status < 400 && '),
+    ('rc3: part of another range used', C + 'diagnostics.cpp', '&& (from <= 0 || s.response.status == 206))\n            if (AudioFormat', '&& true)\n            if (AudioFormat'),
+    ('rc3: broken segment is complete', C + 'diagnostics.cpp', 'st.broken ? "partial" : "ok"', 'false ? "partial" : "ok"'),
+    ('rc3: part not marked', C + 'diagnostics.cpp', '{"from_partial", part && f.codec_certain}', '{"from_partial", false}'),
+    ('rc3: last line of a part shown', C + 'diagnostics.cpp', "s.interrupted() ? body.substr(0, body.rfind('\\n') == std::string::npos ? 0 : body.rfind('\\n') + 1) : body", 'body'),
+    ('rc3: slow connection not explained', C + 'diagnostics.cpp', 'r.tried.size() > 1 && r.timings.connect >= 1000', 'false'),
+    ('rc3: fast connection blamed', C + 'diagnostics.cpp', 'r.timings.connect >= 1000', 'true'),
+    ('rc3: fragments sent', C + 'net.cpp', 'req.url = r.final_url = cur.str();', 'r.final_url = cur.str(); req.url = cur.str() + "#f";'),
+    ('rc3: page calls a broken transfer blocked', 'web/browser/host.js', 'this.failed(true); return -1;', 'this.failed(); return -1;'),
+    ('rc3: end tag makes a recording', C + 'parse.cpp', 'l.state = "ended";', 'l.state = "recording";'),
+    ('rc3: first number ignored', C + 'parse.cpp', 'if (first > 1 && p.type != "VOD") {', 'if (false) {'),
+    ('rc3: declared recording called a window', C + 'parse.cpp', 'first > 1 && p.type != "VOD"', 'first > 1'),
+    ('rc3: change after the end accepted', C + 'parse.cpp', 'if (w.start.ended && changed)', 'if (false)'),
+    ('rc3: completion while watching is a contradiction', C + 'parse.cpp', 'if (w.start.ended && changed)', 'if (p.ended && changed)'),
+    ('rc3: open VOD accepted', C + 'parse.cpp', 'if (p.type == "VOD" && !p.ended)', 'if (false)'),
+    ('rc3: event may drop segments', C + 'parse.cpp', 'if (p.type == "EVENT" && w.moved())', 'if (false)'),
+    ('rc3: growth not noticed', C + 'parse.cpp', 'bool event = p.type == "EVENT";\n        if (stalled)', 'bool event = false;\n        if (stalled)'),
+    ('rc3: stall after two segments', C + 'parse.cpp', 'w.seconds > 3 * wait', 'w.seconds > 2 * wait'),
+    ('rc3: recording after a short look', C + 'parse.cpp', '(kept && w.seconds >= wait)', 'kept'),
+    ('rc3: unchanged list proves nothing', C + 'parse.cpp', '(kept && w.seconds >= wait)', 'false'),
+    ('rc3: tokens count as movement', C + 'parse.cpp', "r.last = u.substr(u.rfind('/') + 1);", 'r.last = p.segments.back().uri;'),
+    ('rc3: numbering going back unnoticed', C + 'parse.cpp', 'else if (r.first < end.first) went_back = true;', ''),
+    ('rc3: durations of dropped segments lost', C + 'parse.cpp', 'if (have_seg) { ++p.segment_total; p.duration', 'if (have_seg) { p.duration'),
+    ('rc3: ended list read once', C + 'diagnostics.cpp', 'if (again && p.ended && !run.cancelled())', 'if (false)'),
+    ('rc3: live list read twice', C + 'diagnostics.cpp', 'if (again && p.ended && !run.cancelled())', 'if (again && !run.cancelled())'),
+    ('rc3: historical title shown as current', C + 'diagnostics.cpp', 'if (!pick && !s.historical && want(s)) pick = &s;', 'if (!pick && want(s)) pick = &s;'),
+    ('rc3: history not marked', C + 'diagnostics.cpp', 'if (l.over) {\n            s.historical', 'if (false) {\n            s.historical'),
+    ('rc3: contradiction stays confirmed', C + 'diagnostics.cpp', 'else if (!l.contradictions.empty() && s.confidence == Confidence::Confirmed)', 'else if (false)'),
+    ('rc3: complete list stalls', C + 'diagnostics.cpp', '!latest.ended && secs > 0 && edge1 == edge0', 'secs > 0 && edge1 == edge0'),
+    ('rc3: report ignores the samples', C + 'diagnostics.cpp', 'lat["playlist"]["observed"]["reads"] > 1)', 'false)'),
+    ('rc3: LOAS configuration ignored', C + 'audio.cpp', 'if (s.rate <= 0 || !*s.profile) return f;', 'return f;'),
+    ('rc3: LOAS frames without configuration break the run', C + 'audio.cpp', 'if (k.read == loas && (!a.rate || !b.rate))', 'if (false)'),
+    ('rc3: USAC rate of the core', C + 'audio.cpp', 'if (r) s.rate = r;\n        if (ch', 'if (ch'),
+    ('rc3: extension not read', C + 'audio.cpp', 'x.get(11) == 0x2B7', 'x.get(11) == 0x2B8'),
+    ('rc3: parametric stereo not read', C + 'audio.cpp', 'x.get(11) == 0x548', 'x.get(11) == 0x549'),
+    ('rc3: extension contradicts LC', C + 'audio.cpp', '(c.profile == "LC" && f.profile_basis == "extension")', 'false'),
+    ('rc3: core proves LC at low rates', C + 'audio.cpp', 'if (f.sample_rate > 24000) return Verdict::Match;', 'return Verdict::Match;'),
+    ('rc3: stereo core accepted for HE-AAC v2', C + 'audio.cpp', 'if (v2 && f.channels > 1) return Verdict::Mismatch;', ''),
+    ('rc3: profile mismatch hidden by the family', C + 'diagnostics.cpp', 'if (q == Verdict::Mismatch) conflict("profile"', 'if (false) conflict("profile"'),
+    ('rc3: profile uncertainty not told', C + 'audio.cpp', 'why = "The data that was read does not name the AAC profile."; ', ''),
+    ('rc3: E-AC-3 labeled AC-3', C + 'audio.cpp', 'f.container = k.read == ac3 ? a.codec : k.container;', 'f.container = k.container;'),
+    ('rc3: E-AC-3 bass channel lost', C + 'audio.cpp', 'kCh[u8(d, 4) >> 1 & 7] + static_cast<int>(u8(d, 4) & 1)', 'kCh[u8(d, 4) >> 1 & 7]'),
+    ('rc3: E-AC-3 substream counted as time', C + 'audio.cpp', '!main ? 0 : sr < 3', 'sr < 3'),
+    ('rc3: E-AC-3 low rates', C + 'audio.cpp', 'kRate[low] / 2', 'kRate[low]'),
+    ('rc3: AC-3 bass channel misplaced', C + 'audio.cpp', '(mode == 2 ? 2 : 0)', '0'),
+    ('rc3: MP4 channels of Dolby from the label', C + 'audio.cpp', 'if (kind == "dac3" || kind == "dec3") dolby(kind, c.substr(8, m - 8), f);', ''),
+    ('rc3: Speex rate unchecked', C + 'audio.cpp', 'rate >= 1000 && rate <= 192000 && (channels == 1 || channels == 2)', 'true'),
+    ('rc3: codecs parameter ignored', C + 'audio.cpp', "at != std::string::npos && type.find(';') < at", 'false && at != std::string::npos'),
+    ('rc3: unknown issuer called missing', C + 'tls.cpp', 'possible(j, "unknown_authority", "The issuing authority may not be known to this computer.");', ''),
+    ('rc3: first problem taken for all', C + 'tls.cpp', 'j["first_problem_only"] = true;', ''),
+    ('rc3: Schannel dates without a place', C + 'tls.cpp', 'if (expired > 0) cause', 'if (false) cause'),
+    ('rc3: Schannel second problem lost', C + 'tls.cpp', 'if (has(0x10000)) issuerNotFound(j);\n    else if (has(0x20))', 'if (false) issuerNotFound(j);\n    else if (false)'),
+    ('rc3: message beats the number', C + 'tls.cpp', 'if (verify == 1) {  // curl', 'if (true) {  // curl'),
+    ('rc3: certificate checks off', C + 'curl_transport.cpp', 'curl_easy_setopt(h_, CURLOPT_PROXY, "");', 'curl_easy_setopt(h_, CURLOPT_PROXY, ""); curl_easy_setopt(h_, CURLOPT_SSL_VERIFYPEER, 0L);'),
+    ('rc3: another path called a gap', C + 'tls.cpp', 'j["issuer_sent"] = n != 2;', 'j["issuer_sent"] = n == 0;'),
+    ('rc3: local certificate not mentioned', C + 'diagnostics.cpp', 'r.tls["issuer_sent"] == false) {', 'false) {'),
 ]
 
 
@@ -227,6 +304,17 @@ rc, out = run(["cmake", "-S", ".", "-B", "build", "-G", "Ninja", "-DCMAKE_BUILD_
                "-DSNIFF_CURL_PREFIX=" + os.environ.get("SNIFF_CURL_PREFIX", "")])
 rc, out = run(["cmake", "--build", "build", "-j", JOBS], 900)
 assert rc == 0, out[-2000:]
+
+
+def module():
+    rc, out = run(["cmake", "--build", "wasm", "-j", JOBS], 900)
+    return rc, out
+
+
+if OWN_WASM:
+    rc, out = run(["emcmake", "cmake", "-S", ".", "-B", "wasm", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=MinSizeRel"])
+    assert rc == 0 and module()[0] == 0, out[-2000:]
+    WASM = str(WORK / "wasm")
 assert suites()[0] is None, "the unchanged copy must pass first: " + str(suites())
 # Ties the result to one exact source tree.
 tree = hashlib.sha256()
@@ -246,8 +334,9 @@ for n, (name, file, a, b) in enumerate(MUTANTS):
     count += 1
     path = WORK / file
     text = path.read_text("utf8")
-    if file.endswith(".js") and not WASM:
-        print(f"skipped  {name}: SNIFF_WASM is not set")
+    engine = file.startswith("src/browser/")
+    if (file.endswith(".js") and not WASM) or (engine and not OWN_WASM):
+        print(f"skipped  {name}: {'SNIFF_WASM_BUILD' if engine else 'SNIFF_WASM'} is not set")
         count -= 1
         continue
     if text.count(a) < 1:
@@ -255,7 +344,7 @@ for n, (name, file, a, b) in enumerate(MUTANTS):
         alive.append(name)
         continue
     path.write_text(text.replace(a, b, 1), "utf8", newline="\n")
-    rc, out = run(["cmake", "--build", "build", "-j", JOBS], 900)
+    rc, out = module() if engine else run(["cmake", "--build", "build", "-j", JOBS], 900)
     if rc:
         print(f"INVALID  {name}: does not build: {[x for x in out.splitlines() if 'error' in x][:1]}", flush=True)
         alive.append(name)
@@ -265,5 +354,7 @@ for n, (name, file, a, b) in enumerate(MUTANTS):
         if not suite:
             alive.append(name)
     path.write_text(text, "utf8", newline="\n")
+    if engine:
+        assert module()[0] == 0, "the module must build again after " + name
 print(f"{count - len(alive)} of {count} mutants killed")
 sys.exit(1 if alive else 0)

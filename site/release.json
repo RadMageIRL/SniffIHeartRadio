@@ -1,18 +1,18 @@
 {
-  "version": "1.0.0-rc.2",
+  "version": "1.0.0-rc.3",
   "files": [
     {
       "platform": "Windows x64",
-      "name": "SniffIHeartRadio-1.0.0-rc.2-windows-x64.zip",
-      "size": 1923194,
-      "sha256": "5b16fc0deee910afe5ac985ec5367637fd8b15f517eada11acde6fd549efebf2",
+      "name": "SniffIHeartRadio-1.0.0-rc.3-windows-x64.zip",
+      "size": 2001467,
+      "sha256": "c55e5b810b0e93f9bbe3be89ecaa4485f921077242bd29c6e2960eb91a432729",
       "note": "Windows 10 version 1903 or later. One file, nothing to install."
     },
     {
       "platform": "Linux x64",
-      "name": "SniffIHeartRadio-1.0.0-rc.2-linux-x64.tar.gz",
-      "size": 1136115,
-      "sha256": "3df8a496d8ad04122153a60969ee03a25feab6cf4960cf81f5b4e7b9272c6d14",
+      "name": "SniffIHeartRadio-1.0.0-rc.3-linux-x64.tar.gz",
+      "size": 1206063,
+      "sha256": "a7c601706d89a7c768c9c2df234be24330114c72d9d625b170bb94abe150b76d",
       "note": "glibc 2.38, the libstdc++ of GCC 13.2 and libcurl 4, for example Debian 13."
     }
   ]

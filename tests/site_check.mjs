@@ -31,6 +31,13 @@ const server = https.createServer({ key: readFileSync(join(dir, 'key.pem')), cer
   if (/iheart|ihrhls|\.example$/.test(host)) seen.push({ url: 'https://' + host + req.url, method: req.method, headers: req.headers });  // Chrome calls its own services too
   if (host === 'closed.example') { res.writeHead(200, { 'Content-Type': 'audio/mpeg' }).end('x'); return; }  // no permission for web pages
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': '*' };
+  if (host === 'cut.example') {  // promises 9000 bytes, sends nine audio frames and drops the connection
+    if (req.method === 'OPTIONS') { res.writeHead(204, { ...cors, 'Access-Control-Allow-Headers': 'Icy-MetaData' }).end(); return; }
+    const frame = Buffer.concat([Buffer.from([0xff, 0xf1, 0x50, 0x80, 0x2e, 0x7f, 0xfc]), Buffer.alloc(364, 0x61)]);
+    res.writeHead(200, { ...cors, 'Content-Type': 'audio/aac', 'Content-Length': '9000' });
+    res.write(Buffer.concat(Array(9).fill(frame)), () => setTimeout(() => req.socket.destroy(), 300));
+    return;
+  }
   if (host === 'icy.example') {
     if (req.method === 'OPTIONS') { res.writeHead(204, { ...cors, 'Access-Control-Allow-Headers': 'Icy-MetaData' }).end(); return; }
     const titles = req.headers['icy-metadata'] === '1', meta = Buffer.alloc(33);
@@ -59,6 +66,7 @@ const run = async (kind, target, done = "document.querySelector('#result .export
   await js(`document.getElementById('result').replaceChildren(); document.querySelector('#kinds input[value=${kind}]').click(); document.getElementById('target').value=${JSON.stringify(target)}; document.getElementById('go').click()`);
   return until(done, 20000);
 };
+const has = (t) => (w) => t.includes(w);
 const overflow = () => js('document.documentElement.scrollWidth > innerWidth');
 const children = [];
 
@@ -102,6 +110,12 @@ try {
   check('icy titles', await run('stream', 'https://icy.example/live') && (await text('.now .big')) === 'Artist - Track', await text('#result'));
   check('a closed server is explained', await run('stream', 'https://closed.example/live') && (await text('#result .error')).includes('does not let web pages read it'), await text('#result'));
   check('and its format is not called a match', (await text('#result')).includes('Inspection not supported') && !(await text('#result')).includes('Confirmed match'), await text('#result'));
+  check('a transfer that breaks off is not blamed on access rules', await run('stream', 'https://cut.example/live') && (await text('#result .error')).includes('the transfer broke off') && !(await text('#result')).includes('does not let web pages'), await text('#result'));
+  check('and what arrived is shown', ['3339 bytes arrived before the transfer broke off', 'HTTP 200, interrupted', 'AAC in ADTS', 'Failed'].every(has(await text('#result'))), await text('#result'));
+  scenario = 'accuracy';
+  check('a recording is not playing now', await run('stream', 'https://check.example/recording.m3u8') && ['Probably a recording', 'Nothing identified', 'no change in'].every(has(await text('#result'))), await text('#result'));
+  check('a wrong AAC profile is a mismatch', await run('stream', 'https://check.example/profile-wrong.m3u8') && (await text('#result')).includes('Confirmed mismatch: profile'), (await text('#result')));
+  scenario = 'song';
   check('plain http is explained', await run('stream', 'http://icy.example/live') && (await text('#result .error')).includes('refuses addresses that start with http'), await text('#result'));
   check('private address refused', await run('stream', 'https://10.1.2.3/') && /private|local/.test(await text('#result .error')), await text('#result'));
 

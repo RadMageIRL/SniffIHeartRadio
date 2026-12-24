@@ -2,6 +2,8 @@
 # Builds the libcurl used in the Windows release: HTTP and HTTPS only, with the
 # TLS and international name support of Windows. It links no OpenSSL and no LGPL
 # library. Run it in an MSYS2 UCRT64 shell. Usage: build_curl_windows.sh [prefix]
+# The prefix records which patch it was built with, and the build of the program
+# refuses a libcurl whose record does not fit the patch in the source.
 set -eu
 VERSION=8.24.0
 # Applies third_party/curl/no-certificate-fetch.patch, which explains itself.
@@ -43,3 +45,4 @@ cmake --build obj -j "${JOBS:-6}"
 cmake --install obj
 mkdir -p "$prefix/licenses"
 cp "$src/COPYING" "$prefix/licenses/curl.txt"
+sha256sum < "$root/third_party/curl/no-certificate-fetch.patch" | cut -c1-64 > "$prefix/sniff-patch.sha256"

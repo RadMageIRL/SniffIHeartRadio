@@ -220,6 +220,7 @@ int playlistMode(const Session& s, const std::string& url) {
     FetchResult m = s.get(url, 8000);
     const auto failed = [&](const char* what, const HttpResponse& r) {
         s.logf("%s GET failed status=%ld%s", what, r.status, r.error ? (" " + r.error.message).c_str() : "");
+        if (r.interrupted()) s.logf("%s broke off after %zu bytes. An incomplete playlist is not used.", what, r.received);
         return r.error.code == ErrorCode::Cancelled ? static_cast<int>(kInterrupted) : static_cast<int>(kNoData);
     };
     if (m.response.error || m.response.status != 200) return failed("master", m.response);
@@ -277,6 +278,8 @@ int playlistMode(const Session& s, const std::string& url) {
         s.log("  => BARE+adContext: ads flagged via adContext but NO inline title/artist. Manifest can't supply song names.");
     else
         s.log("  => BARE: no inline song metadata. trackHistory JSON is the only now-playing source.");
+    if (parsePlaylist(body).ended)
+        s.log("  NOTE: this playlist is marked as complete (EXT-X-ENDLIST). Its titles are history, not what is playing now.");
     s.log(kLine);
     return songs > 0 ? kOk : kNoData;
 }

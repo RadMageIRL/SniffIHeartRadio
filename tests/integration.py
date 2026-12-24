@@ -15,6 +15,7 @@ import signal
 import socket
 import socketserver
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,19 @@ def cli_json(*args, **kw):
 
 # ---- A small server with awkward behavior -------------------------------------
 hits = []
+
+
+def adts(n):  # AAC LC, 44.1 kHz, stereo, 371 bytes a frame
+    return (bytes([0xFF, 0xF1, 0x50, 0x80, 371 >> 3, (371 & 7) << 5 | 0x1F, 0xFC]) + b"a" * 364) * n
+
+
+AAC = b"HTTP/1.1 200 OK\r\nContent-Type: audio/aac\r\nConnection: close\r\n"
+LIST = "Content-Type: application/vnd.apple.mpegurl"
+
+
+def songs(first, count, *tags, end=False, seconds=1):
+    return "\n".join(["#EXTM3U", f"#EXT-X-TARGETDURATION:{seconds}", f"#EXT-X-MEDIA-SEQUENCE:{first}", *tags,
+                      *(f'#EXTINF:{seconds},title="Song {i}",artist="Band"\n/whole/{i}.aac' for i in range(first, first + count)), *(["#EXT-X-ENDLIST"] if end else [])]) + "\n"
 
 
 class Upstream(socketserver.StreamRequestHandler):
@@ -96,6 +110,48 @@ class Upstream(socketserver.StreamRequestHandler):
                     time.sleep(0.01)
             elif path == "/503":
                 reply(503, b"busy")
+            elif path == "/cut/short":  # promises more than it sends
+                self.wfile.write(AAC + b"Content-Length: 9000\r\n\r\n" + adts(9))
+            elif path == "/cut/chunk":  # a chunked answer without its end
+                self.wfile.write(AAC + b"Transfer-Encoding: chunked\r\n\r\n" + f"{371 * 9:x}".encode() + b"\r\n" + adts(9) + b"\r\n")
+            elif path == "/cut/reset":
+                self.wfile.write(AAC + b"Content-Length: 9000\r\n\r\n" + adts(9))
+                self.wfile.flush()
+                time.sleep(0.4)
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if os.name == "nt" else "ii", 1, 0))
+                self.connection.close()
+            elif path == "/cut/close":  # no length: nobody can tell whether this is all
+                self.wfile.write(AAC + b"\r\n" + adts(9))
+            elif path == "/cut/header":
+                self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Ty")
+            elif path == "/cut/nothing":
+                pass
+            elif path == "/cut/503":
+                self.wfile.write(b"HTTP/1.1 503 Busy\r\nContent-Length: 900\r\n\r\nbusy")
+            elif path == "/cut/list.m3u8":
+                self.wfile.write(f"HTTP/1.1 200 OK\r\n{LIST}\r\nContent-Length: 9000\r\n\r\n".encode() + songs(0, 3).encode())
+            elif path == "/cut/segment.m3u8":
+                reply(200, b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n/cut/short\n", LIST)
+            elif path == "/life/recording.m3u8":
+                reply(200, songs(0, 4, end=True).encode(), LIST)
+            elif path == "/life/window.m3u8":
+                reply(200, songs(2869011, 10, end=True).encode(), LIST)
+            elif path == "/life/growing.m3u8":  # marked as complete, and still growing
+                reply(200, songs(0, 4 + int(time.time() - START), end=True).encode(), LIST)
+            elif path == "/part/master.m3u8":
+                reply(200, b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=96000,CODECS="mp4a.40.2"\n/part/media.m3u8?a=1#variant\n', LIST)
+            elif path == "/part/media.m3u8?a=1":
+                reply(200, b'#EXTM3U\n#EXT-X-TARGETDURATION:9\n#EXT-X-KEY:METHOD=AES-128,URI="/part/key#k"\n#EXTINF:9,\n/part/seg.aac#piece\n', LIST)
+            elif path == "/part/redirect":
+                reply(302, b"", "Location: /whole/1.aac#there")
+            elif path == "/part/list.pls":
+                reply(200, f"[playlist]\nFile1=http://127.0.0.1:{port}/whole/2.aac#.mp3\n".encode(), "Content-Type: audio/x-scpls")
+            elif path == "/part/key":
+                reply(200, b"0" * 16)
+            elif path == "/part/seg.aac":
+                reply(200, b"\x9c" * 3200)
+            elif path.startswith("/whole/"):
+                reply(200, adts(9), "Content-Type: audio/aac")
             elif path.startswith("/seg/"):
                 reply(200, b"ID3\x04\0\0\0\0\0\x10TIT2\0\0\0\x06\0\0\x03Hello" + b"\xff\xf1" * 5000)
             else:
@@ -109,6 +165,7 @@ class Threaded(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
 
 
+START = time.time()
 up = Threaded(("0.0.0.0", 0), Upstream)
 threading.Thread(target=up.serve_forever, daemon=True).start()
 PORT = up.server_address[1]
@@ -153,9 +210,71 @@ check("latency text shows connection setup", rc == 0 and re.search(r"Connection 
 rc, d = cli_json("latency", BASE + "/live.m3u8", "--samples", "2", "--interval", "2", "--compare", BASE + "/live.m3u8", *OK)
 check("latency compares two playlists", d["mean_offset_s"] is not None and abs(d["mean_offset_s"]) <= 1, d.get("mean_offset_s"))
 
+# ---- Where a transfer ended ---------------------------------------------------------
+for path, how in [("short", {"short"}), ("chunk", {"short", "unknown"}), ("reset", {"reset"})]:
+    rc, d = cli_json("stream", BASE + "/cut/" + path, *OK)
+    x, a = d["exchanges"][0], d["stream"]["audio"]
+    check(f"a transfer cut by {path} is a failure after an answer", rc == 3 and d["status"] == "failed" and d["error"]["code"] == "network" and x["status"] == 200 and
+          x["outcome"] == "interrupted" and x["failed_during"] == "body" and x["interruption"] in how, (rc, d["error"], x))
+    check(f"what arrived before {path} is counted and examined", x["bytes"] == 9 * 371 == d["stream"]["partial"]["bytes"] and a["format"] == "AAC in ADTS" and a["from_partial"], (x["bytes"], a))
+rc, d = cli_json("stream", BASE + "/cut/header", *OK)
+x = d["exchanges"][0]
+check("a cut inside the headers is not an answer", rc == 3 and x["outcome"] == "incomplete_headers" and x["failed_during"] == "headers" and "inside the response headers" in d["error"]["message"], (rc, x, d["error"]))
+rc, d = cli_json("stream", BASE + "/cut/nothing", *OK)
+x = d["exchanges"][0]
+check("a connection closed without an answer", rc == 3 and x["outcome"] == "no_response" and x["failed_during"] == "request" and x["status"] == 0 and x["bytes"] == 0, (rc, x))
+rc, d = cli_json("stream", BASE + "/cut/close", *OK)
+check("an end that cannot be verified is marked", rc == 0 and d["exchanges"][0]["end_seen"] is False and d["exchanges"][0]["outcome"] == "complete", (rc, d["exchanges"][0]))
+rc, d = cli_json("stream", BASE + "/whole/1.aac", *OK)
+check("an end that was seen is marked", rc == 0 and d["exchanges"][0]["end_seen"] is True and d["exchanges"][0]["addresses_tried"] == ["127.0.0.1"] and d["exchanges"][0]["tls"] is None, d["exchanges"][0])
+rc, d = cli_json("stream", BASE + "/cut/503", *OK)
+check("an interrupted error page stays an HTTP error", rc == 4 and d["error"]["code"] == "http_status", (rc, d["error"]))
+rc, d = cli_json("stream", BASE + "/cut/list.m3u8", *OK)
+check("an incomplete playlist is not followed", rc == 3 and d["stream"]["partial"]["segments"] == 3 and len(d["exchanges"]) == 1, (rc, d["stream"]))
+rc, d = cli_json("handshake", BASE + "/cut/list.m3u8", *OK)
+c = d["chains"][0]
+check("a playlist that broke off does not count as reached or as a playlist", rc == 3 and c["reached"] is False and c["playlist"] is False and c["error"]["code"] == "network", (rc, c))
+rc, d = cli_json("stream", BASE + "/cut/segment.m3u8", *OK)
+check("an incomplete segment gives a partial result", rc == 0 and d["status"] == "partial" and d["stream"]["segment"]["partial_bytes"] == 9 * 371 and d["stream"]["audio"]["from_partial"], (rc, d["status"], d["stream"]["segment"]))
+rc, d = cli_json("stream", f"http://127.0.0.1:{closed}/", "--timeout", "3", *OK)
+check("a refused connection names its phase", d["exchanges"][0]["failed_during"] == "connect" and d["exchanges"][0]["outcome"] == "no_response", d["exchanges"][0])
+
+# ---- The life of a playlist ----------------------------------------------------------
+rc, d = cli_json("metadata", BASE + "/life/recording.m3u8", *OK)
+m = d["stream"]["media"]
+check("an unchanged complete playlist is probably a recording", m["lifecycle"]["state"] == "recording" and m["observed"]["reads"] == 2 and m["live"] is False, m)
+check("the last title of a recording is not playing", d["now_playing"]["state"] == "unknown" and any(s["historical"] and s["title"] == "Song 3" for s in d["sources"]), d["now_playing"])
+rc, d = cli_json("stream", BASE + "/life/window.m3u8", *OK)
+check("the end of a stopped stream is not a recording", d["stream"]["media"]["lifecycle"]["state"] == "final_window", d["stream"]["media"]["lifecycle"])
+rc, d = cli_json("latency", BASE + "/life/growing.m3u8", "--samples", "3", "--interval", "2", *OK)
+check("a complete playlist that grows is contradictory", d["playlist"]["lifecycle"]["state"] == "contradictory" and d["playlist"]["observed"]["segments_added"] > 0 and not d["live_edge"]["stalled"], d["playlist"])
+rc, d = cli_json("latency", BASE + "/life/recording.m3u8", "--samples", "3", "--interval", "2", *OK)
+check("a recording does not stall", d["live_edge"]["complete"] and not d["live_edge"]["stalled"], d["live_edge"])
+rc, d = cli_json("stream", BASE + "/live.m3u8", *OK)
+check("a live playlist is read once", d["stream"]["media"]["lifecycle"]["state"] == "live" and d["stream"]["media"]["observed"]["reads"] == 1, d["stream"]["media"]["lifecycle"])
+
+# ---- Fragments stay on this computer -------------------------------------------------
+del hits[:]
+for args in [("stream", BASE + "/part/master.m3u8#top"), ("stream", BASE + "/part/redirect#here"), ("stream", BASE + "/part/list.pls#.mp3"), ("metadata", BASE + "/whole/3.aac#x"),
+             ("latency", BASE + "/part/media.m3u8?a=1#y", "--samples", "1"), ("handshake", BASE + "/part/redirect#z"), ("monitor", BASE + "/whole/4.aac#q", "--count", "1")]:
+    cli(*args, *OK)
+sent = [p for p, _ in hits]
+check("no request carries a fragment", sent and not any("#" in p or "%23" in p for p in sent), sent)
+check("addresses with a fragment were requested without it", {"/part/master.m3u8", "/part/media.m3u8?a=1", "/part/seg.aac", "/part/key", "/part/redirect", "/whole/1.aac", "/whole/2.aac", "/whole/3.aac", "/whole/4.aac"} <= set(sent), sent)
+
+
+
 # ---- Command line ------------------------------------------------------------------
 def replay(s):
     return ("--replay", str(HERE / "fixtures" / s))
+
+
+PAGE = "https://stream.revma.ihrhls.com/zc4366/hls.m3u8"
+for mode in ("-S", "-M", "-P"):  # they refuse this computer's own addresses, so recorded responses stand in, which are matched by address
+    with tempfile.TemporaryDirectory() as own:  # these modes save the station and a log
+        there = dict(ENV, TMP=own, TEMP=own, TMPDIR=own)
+        plain, marked = ((p.returncode, p.stdout.decode("utf8")) for p in (subprocess.run([EXE, mode, u, *replay("song")], capture_output=True, env=there, timeout=40) for u in (PAGE, PAGE + "#top")))
+    check(f"legacy {mode} works with a fragment and requests none", plain[0] == marked[0] == 0 and not re.search(r"(GET |final_url=)\S*#", marked[1]), marked)
 
 
 for args, code in [((), 2), (("nope",), 2), (("station",), 2), (("station", "4366", "extra"), 2), (("station", "4366", "--bogus"), 2),
@@ -184,7 +303,7 @@ rc, out, _ = cli("station", "4366", "-q", *replay("missing"))
 check("quiet prints nothing", rc == 1 and out == "")
 rc, out, _ = cli("stream", "4366", "--format", "csv", *replay("song"))
 rows = list(csv.reader(io.StringIO(out)))
-check("CSV is regular", len(rows) == 4 and {len(r) for r in rows} == {14} and rows[0][0] == "Sequence", rows)
+check("CSV is regular", len(rows) == 4 and {len(r) for r in rows} == {16} and rows[0][0] == "Sequence", rows)
 raw = subprocess.run([EXE, "stream", "4366", "--format", "csv", *replay("song")], capture_output=True, env=ENV).stdout
 check("CSV line ends are single", b"\r\r" not in raw and raw.count(b"\r\n") == 4, raw)
 rc, out, _ = cli("report", "4366", *replay("song"))
@@ -214,7 +333,10 @@ with tempfile.TemporaryDirectory() as folder:
             p = subprocess.Popen([EXE, *x, *replay("song")], env=demo, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                  **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}))
             line = p.stdout.readline().decode()
-            p.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+            # Only a service that started is told to stop. One that found its port in use is ending by itself, and on
+            # Windows an event for a process group that has just ended can reach other programs on the same console.
+            if "is running at" in line:
+                p.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
             p.communicate(timeout=10)
             # A port may already be in use on the machine that runs the tests.
             check(f"README: {text}", "is running at http://127.0.0.1:" in line and p.returncode == 0 or p.returncode == 7, (line, p.returncode))
@@ -484,6 +606,33 @@ if shutil.which("openssl"):
         check("refuses an untrusted certificate", rc == 3 and d["error"]["code"] == "tls" and not any(asked), (rc, d["error"], asked))
         time.sleep(1)
         check("does not fetch an address named by a certificate", not fetched, fetched)
+        tls = d["exchanges"][0]["tls"]
+        check("an issuer that is not known is not called a missing one", [c["cause"] for c in tls["causes"]] == ["issuer_not_found"] and {c["cause"] for c in tls["possible"]} == {"missing_intermediate", "unknown_authority"} and
+              d["exchanges"][0]["failed_during"] == "tls" and d["exchanges"][0]["outcome"] == "no_response", d["exchanges"][0])
+
+        def refused(files, key_file):  # what the program says about another certificate on the same server
+            global ctx
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            bundle = os.path.join(TMP.name, "bundle.pem")
+            pathlib.Path(bundle).write_text("".join(pathlib.Path(f).read_text() for f in files))
+            ctx.load_cert_chain(bundle, key_file)
+            rc, d = cli_json("stream", f"https://127.0.0.1:{t.server_address[1]}/live", "--allow-private")
+            return rc, d["error"], d["exchanges"][0]["tls"], [c["cause"] for c in d["exchanges"][0]["tls"]["causes"]]
+
+        rc, e, tls, causes = refused([cert, ca], key)
+        check("a chain up to an unknown authority", rc == 3 and causes == ["untrusted_authority"], (rc, e, tls))
+        rc, e, tls, causes = refused([ca], cakey)
+        check("a certificate that signed itself", rc == 3 and "self_signed" in causes, (rc, e, tls))
+        old = os.path.join(TMP.name, "old.pem")
+        made = subprocess.run(["openssl", "x509", "-req", "-in", csr, "-CA", ca, "-CAkey", cakey, "-set_serial", "3", "-not_before", "20200101000000Z", "-not_after", "20200201000000Z", "-extfile", ext, "-out", old],
+                              capture_output=True, env=dict(os.environ, MSYS_NO_PATHCONV="1"))
+        if made.returncode:
+            print("skipped: this openssl cannot make an expired certificate")
+        else:
+            rc, e, tls, causes = refused([old, ca], key)
+            # Windows reports every problem. OpenSSL stops at the first one, and the report says so.
+            check("an expired certificate from an unknown authority", rc == 3 and (causes == ["expired", "untrusted_authority"] and tls["causes"][0]["place"] == 1 if tls["backend"] == "Schannel" else len(causes) == 1 and tls["first_problem_only"]), (rc, e, tls))
+        check("a refused server never gets a request", not any(asked), asked)
         t.shutdown()
 else:
     print("skipped: the certificate check needs openssl")

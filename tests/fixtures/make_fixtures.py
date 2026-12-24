@@ -352,3 +352,54 @@ locked.append(R(K + "manifest.mpd", 200, {"Content-Type": "application/dash+xml"
 locked.append(R(K + "members?exp=1798040000&sig=FIXTURESIGNATURE", 401, {"WWW-Authenticate": 'Bearer error="FIXTURECHALLENGE"'}, body="login"))
 write("protected", "Encrypted, DRM signaled, login protected and falsely declared streams. All keys and names are invented.", locked)
 print("fixtures written")
+
+# ---- Broken transfers, playlists that are over, and AAC profiles ----------------
+C = "https://check.example/"
+
+
+def bits(*fields):  # (value, width), most significant bit first
+    n = "".join(format(v, f"0{w}b") for v, w in fields)
+    n += "0" * (-len(n) % 8)
+    return bytes(int(n[i:i + 8], 2) for i in range(0, len(n), 8))
+
+
+def loas(count, *config):  # every frame carries its configuration; the audio is filler
+    body = bits((0, 2), (1, 1), (0, 13), *config, (0, 3), (255, 8), (0, 2)).ljust(200, b"a")
+    return (bits((0x2B7, 11), (len(body), 13)) + body) * count
+
+
+USAC = [(31, 5), (10, 6), (3, 4), (2, 4), (3, 5), (3, 3), (2, 5), (0, 8)]  # xHE-AAC, 48 kHz, stereo
+
+
+def songs(first, count, *tags, end=False):
+    out = ["#EXTM3U", "#EXT-X-TARGETDURATION:1", f"#EXT-X-MEDIA-SEQUENCE:{first}", *tags]
+    for i in range(first, first + count):
+        out += [f'#EXTINF:1,title="Song {i}",artist="Band"', f"part-{i}.aac"]
+    return out + (["#EXT-X-ENDLIST"] if end else [])
+
+
+def listed(name, *versions):
+    if len(versions) == 1:
+        return R(C + name, 200, HLS, lines=versions[0])
+    return {"url": C + name, "sequence": [{"status": 200, "headers": HLS, "lines": v} for v in versions]}
+
+
+def profile(name, codecs):
+    return [listed(name + ".m3u8", ["#EXTM3U", f'#EXT-X-STREAM-INF:BANDWIDTH=48000,CODECS="{codecs}"', name + "-media.m3u8"]),
+            listed(name + "-media.m3u8", ["#EXTM3U", "#EXT-X-TARGETDURATION:1", "#EXTINF:1,", "usac.loas"])]
+
+
+REFUSED = {"backend": "OpenSSL", "refused": True, "certificate": True, "code": "20", "first_problem_only": True, "certificates": None, "local_certificates": None, "not_checked": ["hostname"],
+           "causes": [{"cause": "issuer_not_found", "text": "The issuer of a certificate in the chain was not found, so the chain does not reach a trusted authority.", "place": None}],
+           "possible": [{"cause": "missing_intermediate", "text": "The server may leave out an intermediate certificate."}, {"cause": "unknown_authority", "text": "The issuing authority may not be known to this computer."}]}
+write("accuracy", "Transfers that break off, playlists that are over or contradict themselves, AAC profiles, and a refused certificate.", [
+    listed("live.m3u8", songs(50, 4), songs(51, 4)), listed("event.m3u8", songs(0, 4, "#EXT-X-PLAYLIST-TYPE:EVENT")),
+    listed("recording.m3u8", songs(0, 4, "#EXT-X-START:TIME-OFFSET=2.5,PRECISE=YES", end=True)), listed("vod.m3u8", songs(0, 4, "#EXT-X-PLAYLIST-TYPE:VOD", end=True)),
+    listed("window.m3u8", songs(2869011, 4, end=True)), listed("growing.m3u8", songs(0, 4, end=True), songs(0, 5, end=True)), listed("open-vod.m3u8", songs(0, 4, "#EXT-X-PLAYLIST-TYPE:VOD")),
+    listed("cut-segment.m3u8", ["#EXTM3U", "#EXT-X-TARGETDURATION:1", "#EXTINF:1,", "cut.aac"]),
+    {**R(C + "cut.aac", 200, {"Content-Type": "audio/aac"}, hex=adts(30).hex()), "cut": "short"}, {**R(C + "cut-early.aac", 200, {"Content-Type": "audio/aac"}, hex=adts(1).hex()), "cut": "reset"},
+    {**R(C + "cut.m3u8", 200, HLS, lines=songs(0, 3)), "cut": "short"}, {**R(C + "cut-503", 503, {"Content-Type": "text/plain"}, body="busy"), "cut": "short"},
+    *profile("profile-wrong", "mp4a.40.2"), *profile("profile-right", "mp4a.40.42"), R(C + "usac.loas", 200, {}, hex=loas(6, *USAC).hex()),
+    {"url": C + "certificate", "error": "tls", "tls": REFUSED},
+    {"url": C + "part-", "prefix": True, "status": 200, "headers": {"Content-Type": "audio/aac"}, "hex": adts(30).hex()},
+])

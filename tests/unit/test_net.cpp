@@ -87,6 +87,17 @@ TEST("redirects are followed and recorded") {
     EQ(r.final_url, "https://b.example/end");
     EQ(r.hops[0].location, "/next");
 }
+TEST("fragments never reach a transport") {  // every command and the three legacy modes go through fetch()
+    Script s; s.replies = {to("/next#rj-tok=SECRET"), to("https://b.example/end?x=1#"), ok()};
+    const auto r = go(s, "http://a.example/start#token");
+    for (const auto& u : s.asked) CHECK(u.find('#') == std::string::npos);
+    EQ(s.asked[0], "http://a.example/start"); EQ(s.asked[1], "http://a.example/next"); EQ(r.final_url, "https://b.example/end?x=1");
+}
+TEST("a redirect is followed even when its own text broke off") {
+    HttpResponse half = to("/next"); half.error = {ErrorCode::Network, "x"}; half.broke = "short"; half.answered = true;
+    Script s; s.replies = {half, ok()};
+    EQ(go(s).response.status, 200); EQ(s.asked.size(), 2u);
+}
 TEST("a redirect to a private address is refused before it is requested") {
     for (const char* loc : {"http://127.0.0.1/", "http://169.254.169.254/latest/meta-data/", "http://localhost:8787/", "http://a.example:25/"}) {
         Script s; s.replies = {to(loc), ok()};

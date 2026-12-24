@@ -37,7 +37,8 @@ function recorded(scenario) {
     const bytes = r.json ? Buffer.from(JSON.stringify(r.json)) : r.lines ? Buffer.from(r.lines.join('\n') + '\n') : r.hex ? Buffer.from(r.hex, 'hex') : Buffer.from(r.body || '');
     const chunks = [];
     for (let i = 0; i < bytes.length; i += 512) chunks.push(new Uint8Array(bytes.subarray(i, i + 512)));
-    return { status: r.status ?? 200, headers: new Headers(r.headers || {}), url, redirected, body: new ReadableStream({ pull(c) { const x = chunks.shift(); if (x) c.enqueue(x); else c.close(); } }) };
+    // Fetch reports a transfer that breaks off as an error of the body, after the headers were delivered.
+    return { status: r.status ?? 200, headers: new Headers(r.headers || {}), url, redirected, body: new ReadableStream({ pull(c) { const x = chunks.shift(); if (x) c.enqueue(x); else if (r.cut) c.error(new TypeError('network error')); else c.close(); } }) };
   };
   return { request, asked, now: doc.now };
 }
@@ -55,14 +56,14 @@ const native = (scenario, args) => {
 // What a browser cannot see is removed from both sides; everything else must match.
 const strip = (v) => {
   if (Array.isArray(v)) return v.map(strip);
-  if (typeof v === 'string') return v.replace(/(could not be read, so [^.]* was not checked\.) .*/, '$1');  // the reason after it is worded for each edition
+  if (typeof v === 'string') return v.replace(/(could not be read, so [^.]* (?:was not checked|is not known)\.) .*/, '$1');  // the reason after it is worded for each edition
   if (!v || typeof v !== 'object') return v;
   // A browser reports every connection problem the same way.
   if (['dns', 'connect', 'tls', 'network', 'browser_blocked'].includes(v.code)) return { code: 'unreachable' };
   // The same goes for a segment without a recording. What a page says then is checked further down.
   if (v.reason === 'browser_blocked' || v.reason === 'unreadable') v = { ...v, reason: 'unread', result: 'unread' };
   if ('key_endpoint' in v) v = { ...v, browser_blocked: false, note: String(v.note).replace(/ ?The browser refused the request\. .*/, '') };
-  return Object.fromEntries(Object.entries(v).filter(([k]) => !['timings', 'redirects', 'tool', 'duration_ms', 'warnings', 'exchanges', 'first_byte', 'total', 'remote_ip', 'observed_s', 'at', 'headers_hidden'].includes(k)).map(([k, x]) => [k, strip(x)]));
+  return Object.fromEntries(Object.entries(v).filter(([k]) => !['timings', 'redirects', 'tool', 'duration_ms', 'warnings', 'exchanges', 'first_byte', 'total', 'remote_ip', 'observed_s', 'at', 'headers_hidden', 'seconds'].includes(k)).map(([k, x]) => [k, strip(x)]));
 };
 const difference = (a, b, path = '') => {
   if (isDeepStrictEqual(a, b)) return '';
@@ -80,8 +81,11 @@ for (const [scenario, kind, target, options, args] of [
   ['icy', 'stream', ICY, {}, []], ['icy', 'metadata', ICY, {}, []],
   ...['good', 'wrong', 'missing'].map((x) => ['separate', 'stream', `https://video.example/${x}.m3u8`, {}, []]),
   ...['open.m3u8', 'stated.m3u8', 'offset.m3u8', 'ranged.m3u8', 'late.m3u8', 'picture.m3u8', 'halfopen.m3u8', 'session.m3u8', 'boxed.m3u8', 'wrongkey.m3u8', 'login.m3u8', 'refused.m3u8', 'page.m3u8', 'untrue.m3u8', 'rotating.m3u8', 'sample.m3u8', 'fairplay.m3u8', 'multi.m3u8', 'unknown.m3u8', 'manifest.mpd'].map((x) => ['protected', 'stream', 'https://key.example/' + x, {}, []]),
+  ...['live.m3u8', 'event.m3u8', 'recording.m3u8', 'vod.m3u8', 'window.m3u8', 'growing.m3u8', 'open-vod.m3u8', 'cut-segment.m3u8', 'cut.aac', 'cut-early.aac', 'cut.m3u8', 'cut-503', 'profile-wrong.m3u8', 'profile-right.m3u8'].map((x) => ['accuracy', 'stream', 'https://check.example/' + x, {}, []]),
+  ['accuracy', 'metadata', 'https://check.example/recording.m3u8', {}, []], ['accuracy', 'latency', 'https://check.example/growing.m3u8', { samples: 3, interval: 2 }, ['--samples', '3', '--interval', '2']],
+  ['accuracy', 'latency', 'https://check.example/recording.m3u8', { samples: 5, interval: 2 }, ['--samples', '5', '--interval', '2']],
 ]) {
-  const name = scenario + ' ' + kind + ' ' + JSON.stringify(options);
+  const name = scenario + ' ' + kind + ' ' + target.split('/').pop() + ' ' + JSON.stringify(options);
   const { d } = await browser(scenario, { kind, target, options }, { secure: !target.startsWith('http:') });
   const a = strip(d), b = strip(native(scenario, [kind, target, ...args]));
   check(name + ' matches the program', isDeepStrictEqual(a, b), difference(a, b));
@@ -101,6 +105,13 @@ for (const [scenario, kind, target, options, args] of [
   const { d } = await browser('down', { kind: 'metadata', target: '4366' });
   check('an unreadable stream is not a format match', d.stream.audio.result === 'unsupported' && d.stream.audio.reason === 'browser_blocked', d.stream.audio);
   check('an unreadable server is a browser limit', d.status === 'failed' && d.sources.every((s) => !s.error || s.error.code === 'browser_blocked'), d.error);
+}
+{
+  const { d } = await browser('accuracy', { kind: 'stream', target: 'https://check.example/cut.aac' }), x = d.exchanges[0];
+  check('a transfer that broke off is not called a browser limit', d.error?.code === 'network' && x.outcome === 'interrupted' && x.failed_during === 'body' && x.interruption === 'unknown' && x.status === 200, [d.error, x]);
+  check('and what arrived is counted', x.bytes === d.stream.partial.bytes && x.bytes > 0 && d.stream.audio.format === 'AAC in ADTS' && d.stream.audio.from_partial, [x.bytes, d.stream.partial]);
+  const c = (await browser('accuracy', { kind: 'stream', target: 'https://check.example/certificate' })).d;
+  check('a refused certificate is not named by a page', c.error?.code === 'browser_blocked' && c.exchanges[0].outcome === 'browser_blocked' && c.exchanges[0].tls === null && !/issuer|expired|authority/i.test(JSON.stringify(c)), [c.error, c.exchanges[0]]);
 }
 {
   const { d, asked } = await browser('song', { kind: 'stream', target: 'http://radio.example/live' });
